@@ -1,0 +1,248 @@
+<?php
+/**
+ * Plugin Name:       Sorank
+ * Description:       Official Sorank connector for WordPress. One-click pairing with your Sorank account, secure REST API for article publishing and category sync. Replaces Application Passwords.
+ * Version:           2.1.3
+ * Requires at least: 5.6
+ * Tested up to:      7.0
+ * Requires PHP:      7.4
+ * Author:            Sorank
+ * Author URI:        https://www.sorank.com
+ * License:           GPL-2.0-or-later
+ * License URI:       https://www.gnu.org/licenses/gpl-2.0.html
+ * Text Domain:       sorank
+ *
+ * @package Sorank
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+define( 'SORANK_VERSION', '2.1.3' );
+define( 'SORANK_FILE', __FILE__ );
+define( 'SORANK_DIR', plugin_dir_path( __FILE__ ) );
+define( 'SORANK_URL', plugin_dir_url( __FILE__ ) );
+define( 'SORANK_BASENAME', plugin_basename( __FILE__ ) );
+
+/*
+ * Production build: both URLs point to https://app.sorank.com.
+ *
+ * SORANK_API_BASE_URL : used for server-to-server calls (wp_remote_post
+ *                       from the WP host to Sorank).
+ * SORANK_BROWSER_URL  : used for the browser redirect to the Sorank
+ *                       authorize page. Falls back to SORANK_API_BASE_URL
+ *                       when not defined.
+ *
+ * Site owners can override either constant in wp-config.php to point at
+ * a self-hosted Sorank instance or a staging environment.
+ */
+if ( ! defined( 'SORANK_API_BASE_URL' ) ) {
+	define( 'SORANK_API_BASE_URL', 'https://app.sorank.com' );
+}
+if ( ! defined( 'SORANK_BROWSER_URL' ) ) {
+	define( 'SORANK_BROWSER_URL', 'https://app.sorank.com' );
+}
+
+require_once SORANK_DIR . 'includes/class-sorank-encryption.php';
+require_once SORANK_DIR . 'includes/class-sorank-token-store.php';
+require_once SORANK_DIR . 'includes/class-sorank-pairing.php';
+require_once SORANK_DIR . 'includes/class-sorank-elementor-data.php';
+require_once SORANK_DIR . 'includes/class-sorank-publisher.php';
+require_once SORANK_DIR . 'includes/class-sorank-rest-controller.php';
+require_once SORANK_DIR . 'includes/class-sorank-admin-page.php';
+
+/**
+ * Add a "Settings" action link next to Deactivate on the Plugins screen so
+ * admins can reach the Sorank page without hunting for it in the sidebar.
+ *
+ * @param array<string> $links Plugin action links.
+ * @return array<string>
+ */
+function sorank_plugin_action_links( $links ) {
+	if ( ! is_array( $links ) ) {
+		$links = array();
+	}
+
+	$settings_url  = admin_url( 'admin.php?page=' . Sorank_Admin_Page::PAGE_SLUG );
+	$settings_link = sprintf(
+		'<a href="%s">%s</a>',
+		esc_url( $settings_url ),
+		esc_html__( 'Settings', 'sorank' )
+	);
+
+	array_unshift( $links, $settings_link );
+
+	return $links;
+}
+add_filter( 'plugin_action_links_' . SORANK_BASENAME, 'sorank_plugin_action_links' );
+
+/**
+ * Wire up the Sorank pairing, REST controller and admin page.
+ */
+function sorank_bootstrap() {
+	static $booted = false;
+	if ( $booted ) {
+		return;
+	}
+	$booted = true;
+
+	$encryption     = new Sorank_Encryption();
+	$token_store    = new Sorank_Token_Store( $encryption );
+	$pairing        = new Sorank_Pairing( $token_store );
+	$elementor_data = new Sorank_Elementor_Data();
+	$publisher      = new Sorank_Publisher( $elementor_data );
+
+	$rest  = new Sorank_REST_Controller( $token_store, $publisher );
+	$admin = new Sorank_Admin_Page( $token_store, $pairing );
+
+	$rest->register_hooks();
+	$admin->register_hooks();
+}
+add_action( 'plugins_loaded', 'sorank_bootstrap', 20 );
+
+/**
+ * Register SEO meta fields for REST API write access.
+ *
+ * Kept for backward compatibility with any third-party tool that still
+ * publishes via /wp-json/wp/v2/posts. Sorank's own publishing path
+ * (/wp-json/sorank/v1/articles) writes these fields explicitly.
+ */
+function sorank_register_seo_rest_meta() {
+	$meta_fields = array(
+		// Yoast SEO.
+		'_yoast_wpseo_metadesc'   => 'SEO meta description (Yoast)',
+		'_yoast_wpseo_focuskw'    => 'Focus keyword (Yoast)',
+		'_yoast_wpseo_title'      => 'SEO title (Yoast)',
+		// Rank Math.
+		'rank_math_description'   => 'SEO meta description (Rank Math)',
+		'rank_math_focus_keyword' => 'Focus keyword (Rank Math)',
+		'rank_math_title'         => 'SEO title (Rank Math)',
+	);
+
+	$post_types = array( 'post', 'page' );
+
+	foreach ( $post_types as $post_type ) {
+		foreach ( $meta_fields as $meta_key => $description ) {
+			register_post_meta(
+				$post_type,
+				$meta_key,
+				array(
+					'show_in_rest'      => true,
+					'single'            => true,
+					'type'              => 'string',
+					'description'       => $description,
+					'sanitize_callback' => 'sanitize_text_field',
+					'auth_callback'     => function () {
+						return current_user_can( 'edit_posts' );
+					},
+				)
+			);
+		}
+	}
+}
+add_action( 'init', 'sorank_register_seo_rest_meta' );
+
+/**
+ * Constrain Sorank table wrappers on themes that use content-max-width layouts
+ * (OceanWP and similar).
+ */
+function sorank_constrain_table_wrappers() {
+	if ( ! is_singular( 'post' ) ) {
+		return;
+	}
+
+	$content_width = get_theme_mod( 'ocean_blog_single_content_width', '700' );
+	if ( ! $content_width || '0' === $content_width ) {
+		return;
+	}
+
+	$w   = intval( $content_width );
+	$css = '.single-post.content-max-width .entry-content .sorank-table-wrap,'
+		. '.single-post.content-max-width .entry-content .resume'
+		. '{max-width:' . $w . 'px;margin-left:auto;margin-right:auto}';
+
+	if ( wp_style_is( 'oceanwp-style', 'enqueued' ) || wp_style_is( 'oceanwp-style', 'registered' ) ) {
+		wp_add_inline_style( 'oceanwp-style', $css );
+	}
+}
+add_action( 'wp_enqueue_scripts', 'sorank_constrain_table_wrappers', 20 );
+
+/**
+ * Ensure Elementor compatibility for posts created via the /wp/v2/ REST API
+ * (third-party tools). Sorank's own publisher sets these meta fields
+ * explicitly in Sorank_Publisher.
+ *
+ * We build a real Elementor document from post_content so Elementor renders
+ * the post properly (images visible, theme typography applied).
+ *
+ * @param WP_Post         $post     Inserted or updated post object.
+ * @param WP_REST_Request $request  Request object.
+ * @param bool            $creating True when creating a post, false when updating.
+ */
+function sorank_ensure_elementor_compat( $post, $request, $creating ) {
+	if ( ! $creating ) {
+		return;
+	}
+
+	if ( ! defined( 'ELEMENTOR_VERSION' ) ) {
+		return;
+	}
+
+	if ( get_post_meta( $post->ID, '_elementor_edit_mode', true ) ) {
+		return;
+	}
+
+	$content = isset( $post->post_content ) ? (string) $post->post_content : '';
+	if ( '' === $content ) {
+		return;
+	}
+
+	$theme_builder_compat = (bool) get_option( 'sorank_theme_builder_compat', false );
+
+	if ( ! $theme_builder_compat ) {
+		$generator = new Sorank_Elementor_Data();
+		$json      = $generator->build_for_html( $content );
+
+		update_post_meta( $post->ID, '_elementor_edit_mode', 'builder' );
+		update_post_meta( $post->ID, '_elementor_data', wp_slash( $json ) );
+		update_post_meta( $post->ID, '_elementor_version', $generator->current_version() );
+		update_post_meta( $post->ID, '_elementor_template_type', 'wp-post' );
+	}
+
+	update_post_meta( $post->ID, '_wp_page_template', 'default' );
+}
+add_action( 'rest_after_insert_post', 'sorank_ensure_elementor_compat', 10, 3 );
+
+/**
+ * Prevent themes from switching to "page builder" layout on posts that have
+ * Elementor metadata but no actual Elementor content.
+ *
+ * @param array<string> $classes Body class names.
+ * @return array<string>
+ */
+function sorank_fix_elementor_body_classes( $classes ) {
+	if ( ! is_singular( 'post' ) ) {
+		return $classes;
+	}
+
+	if ( ! defined( 'ELEMENTOR_VERSION' ) ) {
+		return $classes;
+	}
+
+	$post_id        = get_the_ID();
+	$elementor_data = get_post_meta( $post_id, '_elementor_data', true );
+
+	if ( ! empty( $elementor_data ) && '[]' !== $elementor_data ) {
+		return $classes;
+	}
+
+	$remove = array(
+		'elementor-page',
+		'elementor-page-' . $post_id,
+		'ast-page-builder-template',
+	);
+
+	return array_diff( $classes, $remove );
+}
+add_filter( 'body_class', 'sorank_fix_elementor_body_classes', 999 );

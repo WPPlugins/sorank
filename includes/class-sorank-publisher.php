@@ -1,0 +1,444 @@
+<?php
+/**
+ * Orchestrates article publishing: slug check, image sideload, post creation,
+ * SEO meta injection and Elementor compatibility.
+ *
+ * The whole flow runs inside a single Sorank → plugin request. The plugin
+ * pulls images from Supabase (or any public URL) via wp_remote_get, uploads
+ * them to the Media Library with media_handle_sideload, rewrites the HTML,
+ * then calls wp_insert_post.
+ */
+
+declare(strict_types=1);
+
+if (!defined('ABSPATH')) {
+    exit;
+}
+
+class Sorank_Publisher
+{
+    private Sorank_Elementor_Data $elementor_data;
+
+    public function __construct(?Sorank_Elementor_Data $elementor_data = null)
+    {
+        $this->elementor_data = $elementor_data ?? new Sorank_Elementor_Data();
+    }
+
+    /**
+     * @param array<string, mixed> $params Decoded JSON payload from POST /sorank/v1/articles.
+     * @return array{post_id: int, post_url: string, featured_image_url: string|null}|\WP_Error
+     */
+    public function publish(array $params)
+    {
+        $title = isset($params['title']) ? (string) $params['title'] : '';
+        $content_html = isset($params['content_html']) ? (string) $params['content_html'] : '';
+        $slug = isset($params['slug']) ? sanitize_title((string) $params['slug']) : '';
+        $excerpt = isset($params['excerpt']) ? (string) $params['excerpt'] : '';
+        $category_id = isset($params['category_id']) ? (int) $params['category_id'] : 0;
+        $seo_meta = isset($params['seo_meta']) && is_array($params['seo_meta']) ? $params['seo_meta'] : [];
+        $featured = isset($params['featured_image']) && is_array($params['featured_image']) ? $params['featured_image'] : null;
+        $inline_images = isset($params['inline_images']) && is_array($params['inline_images']) ? $params['inline_images'] : [];
+        $status = $this->resolve_status(isset($params['status']) ? (string) $params['status'] : 'publish');
+
+        if ($title === '' || $content_html === '' || $slug === '') {
+            return new \WP_Error(
+                'sorank_invalid_payload',
+                'Title, content_html and slug are required.',
+                ['status' => 400]
+            );
+        }
+
+        if ($category_id > 0 && !term_exists($category_id, 'category')) {
+            return new \WP_Error(
+                'sorank_category_not_found',
+                'The requested category does not exist on this site.',
+                ['status' => 400]
+            );
+        }
+
+        if (get_page_by_path($slug, OBJECT, 'post')) {
+            return new \WP_Error(
+                'sorank_slug_exists',
+                'A post with this slug already exists.',
+                ['status' => 409]
+            );
+        }
+
+        $this->require_media_includes();
+
+        // 1. Featured image (optional).
+        $featured_id = null;
+        if ($featured !== null && !empty($featured['supabase_url'])) {
+            $featured_id = $this->sideload_image(
+                (string) $featured['supabase_url'],
+                (string) ($featured['alt'] ?? ''),
+                (string) ($featured['caption'] ?? '')
+            );
+            if (is_wp_error($featured_id)) {
+                return $featured_id;
+            }
+        }
+
+        // 2. Inline images (optional).
+        foreach ($inline_images as $image) {
+            if (!is_array($image) || empty($image['supabase_url'])) {
+                continue;
+            }
+            $attachment_id = $this->sideload_image(
+                (string) $image['supabase_url'],
+                (string) ($image['alt'] ?? ''),
+                (string) ($image['caption'] ?? '')
+            );
+            if (is_wp_error($attachment_id)) {
+                return $attachment_id;
+            }
+            $wp_url = wp_get_attachment_url($attachment_id);
+            if (is_string($wp_url) && $wp_url !== '') {
+                $content_html = str_replace((string) $image['supabase_url'], $wp_url, $content_html);
+            }
+        }
+
+        // 3. Insert the post.
+        $postarr = [
+            'post_type' => 'post',
+            'post_title' => wp_strip_all_tags($title),
+            'post_content' => $content_html,
+            'post_excerpt' => wp_strip_all_tags($excerpt),
+            'post_status' => $status,
+            'post_name' => $slug,
+            'meta_input' => $this->build_seo_meta($seo_meta),
+        ];
+        if ($category_id > 0) {
+            $postarr['post_category'] = [$category_id];
+        }
+
+        $post_id = wp_insert_post($postarr, true);
+
+        if (is_wp_error($post_id)) {
+            return new \WP_Error(
+                'sorank_insert_failed',
+                $post_id->get_error_message(),
+                ['status' => 500]
+            );
+        }
+
+        // 4. Attach featured image.
+        if ($featured_id !== null) {
+            set_post_thumbnail((int) $post_id, (int) $featured_id);
+        }
+
+        // 5. SEO meta + Elementor compatibility.
+        $this->apply_elementor_compat((int) $post_id, $content_html);
+
+        return [
+            'post_id' => (int) $post_id,
+            'post_url' => (string) get_permalink((int) $post_id),
+            'featured_image_url' => $featured_id !== null ? (string) wp_get_attachment_url((int) $featured_id) : null,
+        ];
+    }
+
+    /**
+     * Update an already-published (or drafted) post in place via wp_update_post.
+     *
+     * Mirrors publish() but targets an existing post id rather than inserting a
+     * new one: it re-sideloads any new Supabase images, rewrites the in-body
+     * URLs, refreshes Yoast/RankMath meta, Elementor data, the featured image,
+     * category and slug, and honors the requested status. Sorank is the source
+     * of truth for managed articles, so this overwrites the WordPress-side copy.
+     *
+     * The slug is NOT bounced for collisions here: an update keeps the post's
+     * own slug, and WordPress already excludes the post itself from the uniqueness
+     * check, so re-saving the same slug is a no-op rather than an error.
+     *
+     * @param int                  $post_id Target post id (must be an existing post).
+     * @param array<string, mixed> $params  Decoded JSON payload from POST /sorank/v1/articles/update.
+     * @return array{post_id: int, post_url: string, featured_image_url: string|null, is_elementor: bool}|\WP_Error
+     */
+    public function update(int $post_id, array $params)
+    {
+        if ($post_id <= 0) {
+            return new \WP_Error('sorank_invalid_payload', 'A valid post_id is required.', ['status' => 400]);
+        }
+
+        $existing = get_post($post_id);
+        if (!($existing instanceof \WP_Post) || $existing->post_type !== 'post') {
+            return new \WP_Error('sorank_not_found', 'No post matches this id.', ['status' => 404]);
+        }
+
+        $title = isset($params['title']) ? (string) $params['title'] : '';
+        $content_html = isset($params['content_html']) ? (string) $params['content_html'] : '';
+        $slug = isset($params['slug']) ? sanitize_title((string) $params['slug']) : '';
+        $excerpt = isset($params['excerpt']) ? (string) $params['excerpt'] : '';
+        $category_id = isset($params['category_id']) ? (int) $params['category_id'] : 0;
+        $seo_meta = isset($params['seo_meta']) && is_array($params['seo_meta']) ? $params['seo_meta'] : [];
+        $featured = isset($params['featured_image']) && is_array($params['featured_image']) ? $params['featured_image'] : null;
+        $inline_images = isset($params['inline_images']) && is_array($params['inline_images']) ? $params['inline_images'] : [];
+        $status = $this->resolve_status(isset($params['status']) ? (string) $params['status'] : 'publish');
+
+        if ($title === '' || $content_html === '') {
+            return new \WP_Error('sorank_invalid_payload', 'Title and content_html are required.', ['status' => 400]);
+        }
+
+        if ($category_id > 0 && !term_exists($category_id, 'category')) {
+            return new \WP_Error('sorank_category_not_found', 'The requested category does not exist on this site.', ['status' => 400]);
+        }
+
+        $this->require_media_includes();
+
+        // 1. Featured image (optional) — re-sideload the current cover.
+        $featured_id = null;
+        if ($featured !== null && !empty($featured['supabase_url'])) {
+            $featured_id = $this->sideload_image(
+                (string) $featured['supabase_url'],
+                (string) ($featured['alt'] ?? ''),
+                (string) ($featured['caption'] ?? '')
+            );
+            if (is_wp_error($featured_id)) {
+                return $featured_id;
+            }
+        }
+
+        // 2. Inline images (optional) — sideload new Supabase URLs, rewrite body.
+        foreach ($inline_images as $image) {
+            if (!is_array($image) || empty($image['supabase_url'])) {
+                continue;
+            }
+            $attachment_id = $this->sideload_image(
+                (string) $image['supabase_url'],
+                (string) ($image['alt'] ?? ''),
+                (string) ($image['caption'] ?? '')
+            );
+            if (is_wp_error($attachment_id)) {
+                return $attachment_id;
+            }
+            $wp_url = wp_get_attachment_url($attachment_id);
+            if (is_string($wp_url) && $wp_url !== '') {
+                $content_html = str_replace((string) $image['supabase_url'], $wp_url, $content_html);
+            }
+        }
+
+        // 3. Update the post in place.
+        $postarr = [
+            'ID' => $post_id,
+            'post_title' => wp_strip_all_tags($title),
+            'post_content' => $content_html,
+            'post_excerpt' => wp_strip_all_tags($excerpt),
+            'post_status' => $status,
+            'meta_input' => $this->build_seo_meta($seo_meta),
+        ];
+        if ($slug !== '') {
+            $postarr['post_name'] = $slug;
+        }
+        if ($category_id > 0) {
+            $postarr['post_category'] = [$category_id];
+        }
+
+        $updated = wp_update_post($postarr, true);
+        if (is_wp_error($updated)) {
+            return new \WP_Error('sorank_update_failed', $updated->get_error_message(), ['status' => 500]);
+        }
+
+        // 4. Attach featured image.
+        if ($featured_id !== null) {
+            set_post_thumbnail($post_id, (int) $featured_id);
+        }
+
+        // 5. Elementor compatibility (same shape as the create path). Report back whether
+        // the post is Elementor-managed so Sorank can gate exchange placements on hosts
+        // whose plugin is too old to render a retroactive edit under Elementor.
+        $is_elementor = $this->apply_elementor_compat($post_id, $content_html);
+
+        return [
+            'post_id' => $post_id,
+            'post_url' => (string) get_permalink($post_id),
+            'featured_image_url' => $featured_id !== null ? (string) wp_get_attachment_url((int) $featured_id) : null,
+            'is_elementor' => $is_elementor,
+        ];
+    }
+
+    /**
+     * Flip a post between published and draft without touching its content,
+     * reusing the same post id (no duplicate post/URL). Used by the unpublish
+     * and re-publish flows.
+     *
+     * @return array{post_id: int, post_url: string, status: string}|\WP_Error
+     */
+    public function set_status(int $post_id, string $status)
+    {
+        if ($post_id <= 0) {
+            return new \WP_Error('sorank_invalid_payload', 'A valid post_id is required.', ['status' => 400]);
+        }
+
+        $resolved = $this->resolve_status($status);
+
+        $existing = get_post($post_id);
+        if (!($existing instanceof \WP_Post) || $existing->post_type !== 'post') {
+            return new \WP_Error('sorank_not_found', 'No post matches this id.', ['status' => 404]);
+        }
+
+        $updated = wp_update_post(['ID' => $post_id, 'post_status' => $resolved], true);
+        if (is_wp_error($updated)) {
+            return new \WP_Error('sorank_update_failed', $updated->get_error_message(), ['status' => 500]);
+        }
+
+        return [
+            'post_id' => $post_id,
+            'post_url' => (string) get_permalink($post_id),
+            'status' => $resolved,
+        ];
+    }
+
+    /**
+     * Normalize the requested post status to the two values Sorank manages.
+     * Anything other than an explicit "draft" maps to "publish" so an unknown
+     * or empty value defaults to the historical auto-publish behavior.
+     */
+    protected function resolve_status(string $status): string
+    {
+        return $status === 'draft' ? 'draft' : 'publish';
+    }
+
+    /**
+     * Apply Sorank's Elementor compatibility to a post, identically for the
+     * create and update paths.
+     *
+     * Two modes, depending on the `sorank_theme_builder_compat` option:
+     *
+     * - OFF (default): write a valid Elementor document so Elementor takes over
+     *   rendering with proper theme integration (images, typography). Writing
+     *   empty `[]` with edit_mode=builder would trigger an empty render and break
+     *   the article. Suitable for sites that use Elementor without a "Single
+     *   Post" Theme Builder template, where Sorank's auto-generated layout is the
+     *   only thing styling the post.
+     *
+     * - ON (Theme Builder compat): keep the post as a plain WordPress post with
+     *   raw HTML in post_content, so Elementor Pro's Theme Builder "Single Post"
+     *   template applies via its display conditions and renders the content
+     *   through its post-content widget. Setting `_elementor_edit_mode = builder`
+     *   would put the post in Elementor's wp-post layout and silently bypass the
+     *   Theme Builder template.
+     *
+     * In both cases we force `_wp_page_template = default` because Theme Builder
+     * also bypasses posts whose page template is `elementor_canvas` or
+     * `elementor_header_footer`.
+     */
+    protected function apply_elementor_compat(int $post_id, string $content_html): bool
+    {
+        if (!$this->elementor_data->is_active()) {
+            return false;
+        }
+
+        $theme_builder_compat = (bool) get_option('sorank_theme_builder_compat', false);
+
+        if (!$theme_builder_compat) {
+            $json = $this->elementor_data->build_for_html($content_html);
+            update_post_meta($post_id, '_elementor_edit_mode', 'builder');
+            update_post_meta($post_id, '_elementor_data', wp_slash($json));
+            update_post_meta($post_id, '_elementor_version', $this->elementor_data->current_version());
+            update_post_meta($post_id, '_elementor_template_type', 'wp-post');
+
+            // A retroactive edit rewrites _elementor_data, but Elementor keeps serving a
+            // cached render (compiled CSS files + cached element markup) that shows the OLD
+            // body until the cache is rebuilt, so a freshly woven link never appears on the
+            // published page. Purge this post's Elementor caches so the front-end re-renders
+            // from the new document. Guarded so it is a no-op when Elementor is absent.
+            delete_post_meta($post_id, '_elementor_css');
+            delete_post_meta($post_id, '_elementor_page_assets');
+            delete_post_meta($post_id, '_elementor_element_cache');
+            if (class_exists('\\Elementor\\Plugin')) {
+                $elementor = \Elementor\Plugin::instance();
+                if (isset($elementor->files_manager) && method_exists($elementor->files_manager, 'clear_cache')) {
+                    $elementor->files_manager->clear_cache();
+                }
+            }
+        }
+
+        update_post_meta($post_id, '_wp_page_template', 'default');
+
+        return true;
+    }
+
+    /**
+     * Download a remote image and register it in the Media Library.
+     *
+     * @return int|\WP_Error Attachment ID on success.
+     */
+    public function sideload_image(string $url, string $alt = '', string $caption = '')
+    {
+        $tmp = download_url($url, 60);
+        if (is_wp_error($tmp)) {
+            return new \WP_Error(
+                'sorank_image_fetch_failed',
+                sprintf('Could not fetch image from %s.', $url),
+                ['status' => 502, 'source_url' => $url]
+            );
+        }
+
+        $name = basename((string) wp_parse_url($url, PHP_URL_PATH));
+        if ($name === '' || $name === '/') {
+            $name = 'image.jpg';
+        }
+
+        $file_array = [
+            'name' => $name,
+            'tmp_name' => $tmp,
+        ];
+
+        $post_data = [];
+        if ($caption !== '') {
+            $post_data['post_excerpt'] = $caption;
+        }
+
+        $attachment_id = media_handle_sideload($file_array, 0, null, $post_data);
+
+        if (is_wp_error($attachment_id)) {
+            if (file_exists((string) $tmp)) {
+                wp_delete_file((string) $tmp);
+            }
+            return new \WP_Error(
+                'sorank_image_sideload_failed',
+                $attachment_id->get_error_message(),
+                ['status' => 502, 'source_url' => $url]
+            );
+        }
+
+        if ($alt !== '') {
+            update_post_meta((int) $attachment_id, '_wp_attachment_image_alt', $alt);
+        }
+
+        return (int) $attachment_id;
+    }
+
+    /**
+     * Map Sorank seo_meta fields to both Yoast and RankMath meta keys.
+     * Writing both is harmless when only one plugin is active and
+     * keeps the integration resilient to SEO plugin switches.
+     *
+     * @param array<string, string> $seo
+     * @return array<string, string>
+     */
+    public function build_seo_meta(array $seo): array
+    {
+        $description = isset($seo['description']) ? (string) $seo['description'] : '';
+        $focus = isset($seo['focus_keyword']) ? (string) $seo['focus_keyword'] : '';
+        $title = isset($seo['title']) ? (string) $seo['title'] : '';
+
+        return [
+            // Yoast SEO.
+            '_yoast_wpseo_metadesc' => $description,
+            '_yoast_wpseo_focuskw' => $focus,
+            '_yoast_wpseo_title' => $title,
+            // Rank Math.
+            'rank_math_description' => $description,
+            'rank_math_focus_keyword' => $focus,
+            'rank_math_title' => $title,
+        ];
+    }
+
+    protected function require_media_includes(): void
+    {
+        require_once ABSPATH . 'wp-admin/includes/media.php';
+        require_once ABSPATH . 'wp-admin/includes/file.php';
+        require_once ABSPATH . 'wp-admin/includes/image.php';
+    }
+}
