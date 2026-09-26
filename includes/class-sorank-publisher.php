@@ -6,7 +6,7 @@
  * The whole flow runs inside a single Sorank → plugin request. The plugin
  * pulls images from Supabase (or any public URL) via wp_remote_get, uploads
  * them to the Media Library with media_handle_sideload, rewrites the HTML,
- * then calls wp_insert_post.
+ * then saves the post. Source-keyed requests reserve a draft before image I/O.
  */
 
 declare(strict_types=1);
@@ -18,10 +18,12 @@ if (!defined('ABSPATH')) {
 class Sorank_Publisher
 {
     private Sorank_Elementor_Data $elementor_data;
+    private ?Sorank_Publication_Registry $publication_registry;
 
-    public function __construct(?Sorank_Elementor_Data $elementor_data = null)
+    public function __construct(?Sorank_Elementor_Data $elementor_data = null, ?Sorank_Publication_Registry $publication_registry = null)
     {
         $this->elementor_data = $elementor_data ?? new Sorank_Elementor_Data();
+        $this->publication_registry = $publication_registry;
     }
 
     /**
@@ -39,6 +41,7 @@ class Sorank_Publisher
         $featured = isset($params['featured_image']) && is_array($params['featured_image']) ? $params['featured_image'] : null;
         $inline_images = isset($params['inline_images']) && is_array($params['inline_images']) ? $params['inline_images'] : [];
         $status = $this->resolve_status(isset($params['status']) ? (string) $params['status'] : 'publish');
+        $article_id = isset($params['article_id']) ? strtolower(trim((string) $params['article_id'])) : '';
 
         if ($title === '' || $content_html === '' || $slug === '') {
             return new \WP_Error(
@@ -56,12 +59,108 @@ class Sorank_Publisher
             );
         }
 
-        if (get_page_by_path($slug, OBJECT, 'post')) {
+        if ($article_id !== '' && !preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/', $article_id)) {
+            return new \WP_Error('sorank_invalid_article_id', 'Article ID must be a UUID.', ['status' => 400]);
+        }
+
+        $registry = null;
+        $claim_token = null;
+        $post_id = 0;
+        $reserved_status = 'draft';
+        try {
+        if ($article_id !== '') {
+            $registry = $this->publication_registry ?? new Sorank_Publication_Registry();
+            $claim = $registry->claim($article_id);
+            if (is_wp_error($claim)) {
+                return $claim;
+            }
+            $claim_token = $claim['token'];
+            $existing_id = (int) $claim['post_id'];
+            if ($existing_id === 0 && !$claim['completed']) {
+                $matches = get_posts([
+                    'post_type' => 'post',
+                    'post_status' => ['draft', 'pending', 'private', 'publish', 'future', 'trash'],
+                    'numberposts' => 1,
+                    'fields' => 'ids',
+                    // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- Crash recovery only; indexed meta_key narrows the search.
+                    'meta_query' => [[
+                        'key' => '_sorank_source_article_id',
+                        'value' => $article_id,
+                        'compare' => '=',
+                    ]],
+                ]);
+                if (!empty($matches)) {
+                    $existing_id = (int) $matches[0];
+                    if (!$registry->record_post($article_id, $claim_token, $existing_id)) {
+                        $registry->fail($article_id, $claim_token);
+                        return new \WP_Error('sorank_publication_registry_error', 'Publication state is unavailable.', ['status' => 503]);
+                    }
+                }
+            }
+            if ($existing_id > 0 || $claim['completed']) {
+                $post = $existing_id > 0 ? get_post($existing_id) : null;
+                $pending = $post && get_post_meta($existing_id, '_sorank_publication_pending', true) === '1';
+                if (!$post || get_post_meta($existing_id, '_sorank_source_article_id', true) !== $article_id ||
+                    (! $pending && (string) $post->post_status !== $status) ||
+                    ($pending && !in_array((string) $post->post_status, ['draft', $status], true))) {
+                    return new \WP_Error('sorank_existing_post_conflict', 'Existing article needs manual review.', ['status' => 409]);
+                }
+                if ($claim['completed'] && $pending) {
+                    return new \WP_Error('sorank_publication_registry_error', 'Publication state is unavailable.', ['status' => 503]);
+                }
+                if (!$pending) {
+                    if ($claim_token !== null && !$registry->complete($article_id, $claim_token, $existing_id)) {
+                        return new \WP_Error('sorank_publication_registry_error', 'Publication state is unavailable.', ['status' => 503]);
+                    }
+                    $claim_token = null;
+                    return [
+                        'post_id' => $existing_id,
+                        'post_url' => (string) get_permalink($existing_id),
+                        'featured_image_url' => null,
+                    ];
+                }
+                $post_id = $existing_id;
+                $reserved_status = (string) $post->post_status;
+            }
+        }
+
+        if ($post_id === 0 && get_page_by_path($slug, OBJECT, 'post')) {
             return new \WP_Error(
                 'sorank_slug_exists',
                 'A post with this slug already exists.',
                 ['status' => 409]
             );
+        }
+
+        // Reserve the source identity before any remote image download. A
+        // timeout or crashed-claim takeover can then only resume this draft.
+        if ($article_id !== '' && $post_id === 0) {
+            if (!$registry->owns_claim($article_id, $claim_token)) {
+                return new \WP_Error('sorank_publish_in_progress', 'Publication ownership changed.', ['status' => 503]);
+            }
+            $placeholder = [
+                'post_type' => 'post',
+                'post_title' => wp_strip_all_tags($title),
+                'post_content' => $content_html,
+                'post_excerpt' => wp_strip_all_tags($excerpt),
+                'post_status' => 'draft',
+                'post_name' => $slug,
+                'meta_input' => [
+                    '_sorank_source_article_id' => $article_id,
+                    '_sorank_publication_pending' => '1',
+                ],
+            ];
+            if ($category_id > 0) {
+                $placeholder['post_category'] = [$category_id];
+            }
+            $reserved = wp_insert_post($placeholder, true);
+            if (is_wp_error($reserved) || !$reserved) {
+                return new \WP_Error('sorank_insert_failed', 'WordPress could not reserve the article.', ['status' => 500]);
+            }
+            $post_id = (int) $reserved;
+            if (!$registry->record_post($article_id, $claim_token, $post_id)) {
+                return new \WP_Error('sorank_publication_registry_error', 'Publication state is unavailable.', ['status' => 503]);
+            }
         }
 
         $this->require_media_includes();
@@ -98,43 +197,98 @@ class Sorank_Publisher
             }
         }
 
-        // 3. Insert the post.
+        // 3. Finish the reserved draft, or use the legacy single-insert path.
         $postarr = [
             'post_type' => 'post',
             'post_title' => wp_strip_all_tags($title),
             'post_content' => $content_html,
             'post_excerpt' => wp_strip_all_tags($excerpt),
-            'post_status' => $status,
+            'post_status' => $article_id !== '' ? $reserved_status : $status,
             'post_name' => $slug,
             'meta_input' => $this->build_seo_meta($seo_meta),
         ];
+        if ($article_id !== '') {
+            $postarr['meta_input']['_sorank_source_article_id'] = $article_id;
+        }
         if ($category_id > 0) {
             $postarr['post_category'] = [$category_id];
         }
 
-        $post_id = wp_insert_post($postarr, true);
+        if ($article_id !== '') {
+            if (!$registry->owns_claim($article_id, $claim_token)) {
+                return new \WP_Error('sorank_publish_in_progress', 'Publication ownership changed.', ['status' => 503]);
+            }
+            $postarr['ID'] = $post_id;
+            unset($postarr['post_name']);
+            $saved = wp_update_post($postarr, true);
+        } else {
+            $saved = wp_insert_post($postarr, true);
+            $post_id = is_wp_error($saved) ? 0 : (int) $saved;
+        }
 
-        if (is_wp_error($post_id)) {
+        if (is_wp_error($saved) || !$saved) {
             return new \WP_Error(
                 'sorank_insert_failed',
-                $post_id->get_error_message(),
+                'WordPress could not save the article.',
                 ['status' => 500]
             );
         }
 
         // 4. Attach featured image.
         if ($featured_id !== null) {
+            if ($claim_token !== null && !$registry->owns_claim($article_id, $claim_token)) {
+                return new \WP_Error('sorank_publish_in_progress', 'Publication ownership changed.', ['status' => 503]);
+            }
             set_post_thumbnail((int) $post_id, (int) $featured_id);
         }
 
         // 5. SEO meta + Elementor compatibility.
+        if ($claim_token !== null && !$registry->owns_claim($article_id, $claim_token)) {
+            return new \WP_Error('sorank_publish_in_progress', 'Publication ownership changed.', ['status' => 503]);
+        }
         $this->apply_elementor_compat((int) $post_id, $content_html);
+
+        if ($claim_token !== null) {
+            if (!$registry->owns_claim($article_id, $claim_token)) {
+                return new \WP_Error('sorank_publish_in_progress', 'Publication ownership changed.', ['status' => 503]);
+            }
+            if ($reserved_status !== $status) {
+                $published = wp_update_post(['ID' => $post_id, 'post_status' => $status], true);
+                if (is_wp_error($published) || !$published) {
+                    return new \WP_Error('sorank_insert_failed', 'WordPress could not publish the article.', ['status' => 500]);
+                }
+            }
+            if (!$registry->owns_claim($article_id, $claim_token)) {
+                return new \WP_Error('sorank_publish_in_progress', 'Publication ownership changed.', ['status' => 503]);
+            }
+            if (!delete_post_meta($post_id, '_sorank_publication_pending')) {
+                return new \WP_Error('sorank_publication_registry_error', 'Publication state is unavailable.', ['status' => 503]);
+            }
+            if (!$registry->complete($article_id, $claim_token, (int) $post_id)) {
+                return new \WP_Error('sorank_publication_registry_error', 'Publication state is unavailable.', ['status' => 503]);
+            }
+            $claim_token = null;
+        }
 
         return [
             'post_id' => (int) $post_id,
             'post_url' => (string) get_permalink((int) $post_id),
             'featured_image_url' => $featured_id !== null ? (string) wp_get_attachment_url((int) $featured_id) : null,
         ];
+        } catch (\Throwable $error) {
+            // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- Production diagnostic with article ID, post ID and exception type only.
+            error_log(sprintf(
+                'Sorank publish exception article_id=%s post_id=%d type=%s',
+                $article_id,
+                (int) $post_id,
+                get_class($error)
+            ));
+            return new \WP_Error('sorank_publish_failed', 'WordPress could not finish the article.', ['status' => 500]);
+        } finally {
+            if ($claim_token !== null && $registry !== null) {
+                $registry->fail($article_id, $claim_token);
+            }
+        }
     }
 
     /**

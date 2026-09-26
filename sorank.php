@@ -2,9 +2,9 @@
 /**
  * Plugin Name:       Sorank
  * Description:       Official Sorank connector for WordPress. One-click pairing with your Sorank account, secure REST API for article publishing and category sync. Replaces Application Passwords.
- * Version:           2.1.3
+ * Version:           2.1.4
  * Requires at least: 5.6
- * Tested up to:      7.0
+ * Tested up to:      7.1
  * Requires PHP:      7.4
  * Author:            Sorank
  * Author URI:        https://www.sorank.com
@@ -19,7 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'SORANK_VERSION', '2.1.3' );
+define( 'SORANK_VERSION', '2.1.4' );
 define( 'SORANK_FILE', __FILE__ );
 define( 'SORANK_DIR', plugin_dir_path( __FILE__ ) );
 define( 'SORANK_URL', plugin_dir_url( __FILE__ ) );
@@ -48,9 +48,13 @@ require_once SORANK_DIR . 'includes/class-sorank-encryption.php';
 require_once SORANK_DIR . 'includes/class-sorank-token-store.php';
 require_once SORANK_DIR . 'includes/class-sorank-pairing.php';
 require_once SORANK_DIR . 'includes/class-sorank-elementor-data.php';
+require_once SORANK_DIR . 'includes/class-sorank-publication-registry.php';
 require_once SORANK_DIR . 'includes/class-sorank-publisher.php';
 require_once SORANK_DIR . 'includes/class-sorank-rest-controller.php';
 require_once SORANK_DIR . 'includes/class-sorank-admin-page.php';
+
+register_activation_hook( __FILE__, [ 'Sorank_Publication_Registry', 'maybe_install' ] );
+add_action( 'plugins_loaded', [ 'Sorank_Publication_Registry', 'maybe_install' ], 10 );
 
 /**
  * Add a "Settings" action link next to Deactivate on the Plugins screen so

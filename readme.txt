@@ -2,9 +2,9 @@
 Contributors: sorank
 Tags: seo, publishing, rest-api, yoast, rank-math
 Requires at least: 5.6
-Tested up to: 7.0
+Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 2.1.3
+Stable tag: 2.1.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -149,6 +149,9 @@ The plugin does not set cookies and does not track site visitors.
 
 == Changelog ==
 
+= 2.1.4 =
+* Prevent duplicate articles when WordPress finishes a slow publication after Sorank loses the HTTP response. Repeated requests for the same Sorank article now return the original post, and concurrent requests share a durable publication claim.
+
 = 2.1.3 =
 * Allow Sorank to publish when no category is selected. WordPress now assigns the site's default category, while an explicitly selected category is still validated before publishing.
 
@@ -188,6 +191,9 @@ The plugin does not set cookies and does not track site visitors.
 * Publishing preserves Yoast SEO, Rank Math, Elementor and OceanWP compatibility.
 
 == Upgrade Notice ==
+
+= 2.1.4 =
+Recommended update for scheduled publishing. It prevents repeated requests after a timeout from creating duplicate posts.
 
 = 2.1.3 =
 Recommended update for sites that do not expose any selectable categories to Sorank. Articles can publish using the site's default WordPress category.

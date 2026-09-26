@@ -14,6 +14,9 @@ if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
 	exit;
 }
 
+require_once __DIR__ . '/includes/class-sorank-publication-registry.php';
+Sorank_Publication_Registry::uninstall();
+
 $sorank_options = array(
 	'sorank_access_token',
 	'sorank_connected_email',
