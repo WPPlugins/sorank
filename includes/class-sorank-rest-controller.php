@@ -18,6 +18,9 @@ class Sorank_REST_Controller
 {
     public const NAMESPACE = 'sorank/v1';
 
+    /** Fallback carrier for the bearer token when the host strips Authorization. */
+    public const FALLBACK_AUTH_HEADER = 'x-sorank-authorization';
+
     private Sorank_Token_Store $token_store;
 
     private Sorank_Publisher $publisher;
@@ -93,6 +96,12 @@ class Sorank_REST_Controller
     public function check_bearer_token($request)
     {
         $header = (string) ($request->get_header('authorization') ?? '');
+        if ($header === '') {
+            // Apache running PHP as CGI/FastCGI drops the standard Authorization
+            // header before it reaches PHP. Sorank also sends the same bearer
+            // token in this custom header, which such hosts forward unchanged.
+            $header = (string) ($request->get_header(self::FALLBACK_AUTH_HEADER) ?? '');
+        }
         if ($header === '') {
             return new \WP_Error('sorank_unauthorized', 'Missing Authorization header.', ['status' => 401]);
         }

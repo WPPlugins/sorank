@@ -4,7 +4,7 @@ Tags: seo, publishing, rest-api, yoast, rank-math
 Requires at least: 5.6
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 2.1.4
+Stable tag: 2.1.5
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -89,6 +89,17 @@ This means PHP's `openssl` extension or `random_bytes` function is unavailable o
 
 Pre-2.0.5 versions of the plugin encrypted the token with a key derived from your site `AUTH_KEY`. Some security plugins (iThemes Security, Wordfence, ...) rotate the WordPress salts on a schedule, which made the encrypted token unreadable and forced you to re-pair. Update to 2.0.5+ to switch to a per-install secret that survives salt rotations. After updating, your existing token is migrated transparently on the next API call; no action required.
 
+= Sorank says my site is connected, but publishing fails with "Missing Authorization header." =
+
+Some hosts (typically Apache running PHP as CGI/FastCGI) remove the standard HTTP `Authorization` header before WordPress can read it. Pairing still succeeds, but every request Sorank sends afterwards is rejected, so disconnecting and reconnecting does not help.
+
+1. Update the Sorank plugin to version 2.1.5 or later. Sorank also sends the token in an `X-Sorank-Authorization` header, which these hosts forward, so no server change is needed.
+2. If it still fails, add this line at the top of the `.htaccess` file at the root of your WordPress site, above `# BEGIN WordPress`:
+
+`SetEnvIf Authorization "(.*)" HTTP_AUTHORIZATION=$1`
+
+3. If you cannot edit `.htaccess` (for example on Nginx or managed hosting), send this to your hosting support: "Please forward the HTTP Authorization header to PHP for requests to /wp-json/ on my site (for example with CGIPassAuth On, or SetEnvIf Authorization "(.*)" HTTP_AUTHORIZATION=$1 on Apache). The Sorank plugin uses it to authenticate publishing requests."
+
 = My SEO meta description / focus keyword is empty after publishing =
 
 The plugin writes both Yoast SEO and Rank Math meta keys on every publish, but you need the corresponding SEO plugin (Yoast or Rank Math) to be active and at least one of them to be selected in your Sorank publishing settings.
@@ -149,6 +160,9 @@ The plugin does not set cookies and does not track site visitors.
 
 == Changelog ==
 
+= 2.1.5 =
+* Fix publishing on hosts that strip the HTTP Authorization header before it reaches PHP (Apache running PHP as CGI/FastCGI, common on shared hosting). Sorank now also sends its bearer token in an `X-Sorank-Authorization` header, which the plugin reads when `Authorization` is missing. The token is validated exactly as before. Sites where pairing succeeded but every publication failed with "Missing Authorization header." now work without any server change.
+
 = 2.1.4 =
 * Prevent duplicate articles when WordPress finishes a slow publication after Sorank loses the HTTP response. Repeated requests for the same Sorank article now return the original post, and concurrent requests share a durable publication claim.
 
@@ -191,6 +205,9 @@ The plugin does not set cookies and does not track site visitors.
 * Publishing preserves Yoast SEO, Rank Math, Elementor and OceanWP compatibility.
 
 == Upgrade Notice ==
+
+= 2.1.5 =
+Recommended update if Sorank says your site is connected but publishing fails with "Missing Authorization header". No server change is needed after updating.
 
 = 2.1.4 =
 Recommended update for scheduled publishing. It prevents repeated requests after a timeout from creating duplicate posts.
