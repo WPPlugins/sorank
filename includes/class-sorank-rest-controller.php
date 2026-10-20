@@ -34,6 +34,28 @@ class Sorank_REST_Controller
     public function register_hooks(): void
     {
         add_action('rest_api_init', [$this, 'register_routes']);
+        add_filter('aios_whitelisted_rest_routes', [$this, 'allow_aios_rest_namespace']);
+    }
+
+    /**
+     * Allow-list the Sorank namespace in All-In-One Security (AIOS).
+     *
+     * AIOS's "Disallow unauthorized REST requests" option answers 403 to every
+     * REST request without a logged-in WordPress user before route permission
+     * callbacks run, which blocks Sorank's server-to-server calls. Each Sorank
+     * route still requires its Bearer token (check_bearer_token), so exempting
+     * the namespace from the logged-in-user check keeps it authenticated.
+     *
+     * @param mixed $routes Route prefixes allow-listed by AIOS.
+     * @return array<int, mixed>
+     */
+    public function allow_aios_rest_namespace($routes): array
+    {
+        $routes = is_array($routes) ? $routes : [];
+        if (!in_array(self::NAMESPACE, $routes, true)) {
+            $routes[] = self::NAMESPACE;
+        }
+        return $routes;
     }
 
     public function register_routes(): void

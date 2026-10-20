@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       Sorank
  * Description:       Official Sorank connector for WordPress. One-click pairing with your Sorank account, secure REST API for article publishing and category sync. Replaces Application Passwords.
- * Version:           2.1.5
+ * Version:           2.1.6
  * Requires at least: 5.6
  * Tested up to:      7.1
  * Requires PHP:      7.4
@@ -19,7 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'SORANK_VERSION', '2.1.5' );
+define( 'SORANK_VERSION', '2.1.6' );
 define( 'SORANK_FILE', __FILE__ );
 define( 'SORANK_DIR', plugin_dir_path( __FILE__ ) );
 define( 'SORANK_URL', plugin_dir_url( __FILE__ ) );

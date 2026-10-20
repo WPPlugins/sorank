@@ -4,7 +4,7 @@ Tags: seo, publishing, rest-api, yoast, rank-math
 Requires at least: 5.6
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 2.1.5
+Stable tag: 2.1.6
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -100,6 +100,10 @@ Some hosts (typically Apache running PHP as CGI/FastCGI) remove the standard HTT
 
 3. If you cannot edit `.htaccess` (for example on Nginx or managed hosting), send this to your hosting support: "Please forward the HTTP Authorization header to PHP for requests to /wp-json/ on my site (for example with CGIPassAuth On, or SetEnvIf Authorization "(.*)" HTTP_AUTHORIZATION=$1 on Apache). The Sorank plugin uses it to authenticate publishing requests."
 
+= Sorank cannot sync categories or publish on a site protected by All-In-One Security (AIOS) =
+
+AIOS's "Disallow unauthorized REST requests" option rejects every REST request that does not come from a logged-in WordPress user, including Sorank's server-to-server calls. Since version 2.1.6 the plugin adds its `sorank/v1` routes to the AIOS REST allow-list automatically, so you can keep that option enabled. Every Sorank route still requires the Sorank access token. Update the plugin, then retry from Sorank.
+
 = My SEO meta description / focus keyword is empty after publishing =
 
 The plugin writes both Yoast SEO and Rank Math meta keys on every publish, but you need the corresponding SEO plugin (Yoast or Rank Math) to be active and at least one of them to be selected in your Sorank publishing settings.
@@ -160,6 +164,9 @@ The plugin does not set cookies and does not track site visitors.
 
 == Changelog ==
 
+= 2.1.6 =
+* Fix category sync and publishing on sites protected by All-In-One Security (AIOS) with "Disallow unauthorized REST requests" enabled. The plugin now adds its `sorank/v1` routes to the AIOS REST allow-list, so Sorank's server-to-server requests are no longer rejected with "You are not authorized to perform this action.". Every route still requires the Sorank access token.
+
 = 2.1.5 =
 * Fix publishing on hosts that strip the HTTP Authorization header before it reaches PHP (Apache running PHP as CGI/FastCGI, common on shared hosting). Sorank now also sends its bearer token in an `X-Sorank-Authorization` header, which the plugin reads when `Authorization` is missing. The token is validated exactly as before. Sites where pairing succeeded but every publication failed with "Missing Authorization header." now work without any server change.
 
@@ -205,6 +212,9 @@ The plugin does not set cookies and does not track site visitors.
 * Publishing preserves Yoast SEO, Rank Math, Elementor and OceanWP compatibility.
 
 == Upgrade Notice ==
+
+= 2.1.6 =
+Recommended update if your site uses All-In-One Security (AIOS). Sorank can sync categories and publish without disabling "Disallow unauthorized REST requests".
 
 = 2.1.5 =
 Recommended update if Sorank says your site is connected but publishing fails with "Missing Authorization header". No server change is needed after updating.
