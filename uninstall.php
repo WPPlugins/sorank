@@ -22,6 +22,7 @@ $sorank_options = array(
 	'sorank_connected_email',
 	'sorank_connected_site_url',
 	'sorank_connected_at',
+	'sorank_paired_user_id',
 	'sorank_theme_builder_compat',
 );
 

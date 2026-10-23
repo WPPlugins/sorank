@@ -4,7 +4,7 @@ Tags: seo, publishing, rest-api, yoast, rank-math
 Requires at least: 5.6
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 2.1.6
+Stable tag: 2.4.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -25,7 +25,8 @@ Connect in one click from your WordPress admin. No WordPress password, Applicati
 * **Content scheduling** - Plan your editorial calendar in Sorank and let scheduled articles reach WordPress at the right time.
 * **Complete article delivery** - Send the title, slug, formatted body, inline images, featured image, and WordPress category in one workflow.
 * **SEO metadata** - Write SEO titles, meta descriptions, and focus keywords for Yoast SEO and Rank Math.
-* **Update existing articles** - Push Sorank edits to an already published WordPress article without creating a duplicate or changing its URL.
+* **Update existing articles** - Push Sorank edits to an already published WordPress article without creating a duplicate. When Sorank shortens a URL (for example by removing an outdated year), WordPress redirects the old URL.
+* **SEO audit fixes** - Apply the fixes you approve in Sorank (SEO title, meta description, canonical, noindex, structured data, images and links) to existing posts, including posts built with Elementor. Only the approved fields change, and posts edited in WordPress meanwhile are never overwritten.
 * **Publish status control** - Move connected articles between draft and published status from Sorank.
 * **Theme and builder compatibility** - Preserve rendering for Elementor, Elementor Pro Theme Builder, OceanWP, and standard WordPress themes.
 * **Secure one-click connection** - Pair your site without sharing your WordPress credentials or manually creating an API key.
@@ -110,7 +111,7 @@ The plugin writes both Yoast SEO and Rank Math meta keys on every publish, but y
 
 = Does the plugin work with Elementor? =
 
-Yes. The plugin includes Elementor compatibility: published posts render correctly both on Elementor-powered blog pages and on sites using Elementor Pro Theme Builder "Single Post" templates. The behavior is controlled by the **Elementor Theme Builder compatibility** option on the Sorank settings page.
+Yes. The plugin includes Elementor compatibility: published posts render correctly both on Elementor-powered blog pages and on sites using Elementor Pro Theme Builder "Single Post" templates. The behavior is controlled by the **Elementor Theme Builder compatibility** option on the Sorank settings page. SEO audit fixes you approve in Sorank also apply inside the text, heading and image widgets of posts built in the Elementor editor, without changing their other widgets or styles.
 
 = Does the plugin send anything when I am not publishing? =
 
@@ -155,6 +156,7 @@ The plugin stores the following on your WordPress site:
 * `sorank_connected_email`: the email address of the Sorank account that authorized the pairing.
 * `sorank_connected_site_url`: the site URL recorded at pairing time.
 * `sorank_connected_at`: the Unix timestamp of the pairing.
+* `sorank_paired_user_id`: the ID of the WordPress administrator who connected the site (for a single site connected before 2.3.0, the first administrator allowed to save unfiltered HTML who opens the WordPress admin); Sorank writes run with that user's capabilities. Removed on disconnect.
 * `sorank_theme_builder_compat`: the on/off value of the Elementor Theme Builder compatibility option.
 * Short-lived transients prefixed with `sorank_pairing_` containing the PKCE verifier during an in-progress pairing (auto-expire after 10 minutes).
 
@@ -163,6 +165,22 @@ All of these are removed when the plugin is uninstalled through the standard Wor
 The plugin does not set cookies and does not track site visitors.
 
 == Changelog ==
+
+= 2.4.0 =
+* Apply Sorank SEO audit body fixes (links, image alt text, image replacements, headings) to posts built in the Elementor editor: `GET /wp-json/sorank/v1/articles/{id}` exposes the static text, heading and image widgets of the layout, and `POST /wp-json/sorank/v1/articles/patch` writes each change into its own widget. Other widgets, the layout and its styles stay untouched, and Elementor's cached render is purged so the live page shows the change.
+* Add a `force_elementor_document` option to `POST /wp-json/sorank/v1/articles/update` so a Sorank audit rewrite replaces an Elementor layout with the rewritten article, even when the Elementor Theme Builder compatibility option is on.
+* Advertise the new `articles.elementor_patch` and `articles.force_elementor_document` capabilities in `GET /wp-json/sorank/v1/site`.
+
+= 2.3.0 =
+* Add an authenticated `GET /wp-json/sorank/v1/articles/{id}` endpoint returning one post with its SEO title, meta description, focus keyword, canonical URL, noindex flag, featured image, Elementor state, revision and content hash, so Sorank can snapshot a post before applying an SEO audit fix.
+* Add an authenticated `POST /wp-json/sorank/v1/articles/patch` endpoint for partial updates: only the fields sent are changed, an optional revision check refuses the update when the post changed in WordPress, and the body of posts built with Elementor is never overwritten (metadata fixes stay available).
+* Write SEO title, meta description, canonical URL and noindex for Yoast SEO and Rank Math, with a built-in fallback when no SEO plugin is active.
+* Store Article structured data (JSON-LD) sent by Sorank and print it only when the active SEO plugin does not already output Article schema.
+* Run Sorank's authenticated writes with the capabilities of the administrator who connected the site, so WordPress's HTML filter applies exactly as for that administrator's own edits: on a standard site, embedded videos, scripts, forms, SVG and inline styles sent by Sorank are kept; on multisite (for site administrators who are not super admins) or with `DISALLOW_UNFILTERED_HTML`, new article bodies are filtered like the administrator's edits. Metadata-only fixes and status changes never alter the stored body. Sites connected with an earlier version keep the HTML filter until a pairing administrator is known: on a standard site, the first administrator allowed to save unfiltered HTML who next opens the WordPress admin is recorded; on multisite, no administrator is recorded until an administrator disconnects and reconnects the site from its Sorank settings page. Posts and images created by Sorank keep the author they had with earlier versions.
+* Report the active SEO plugin in `GET /wp-json/sorank/v1/site` so Sorank offers SEO field fixes only where they reach the page, read SEO fields from the active SEO plugin only, keep SEO plugin variables such as `%%sitename%%` and percent signs in SEO text, and write the built-in SEO fields on publish and update when no SEO plugin is active.
+
+= 2.2.0 =
+* Add an authenticated, paginated, read-only `GET /wp-json/sorank/v1/articles` endpoint so Sorank can audit published post source content and SEO metadata without crawling every public URL.
 
 = 2.1.6 =
 * Fix category sync and publishing on sites protected by All-In-One Security (AIOS) with "Disallow unauthorized REST requests" enabled. The plugin now adds its `sorank/v1` routes to the AIOS REST allow-list, so Sorank's server-to-server requests are no longer rejected with "You are not authorized to perform this action.". Every route still requires the Sorank access token.
@@ -212,6 +230,15 @@ The plugin does not set cookies and does not track site visitors.
 * Publishing preserves Yoast SEO, Rank Math, Elementor and OceanWP compatibility.
 
 == Upgrade Notice ==
+
+= 2.4.0 =
+Required for applying Sorank SEO audit fixes and rewrites to posts built in the Elementor editor. Fixes change only the affected widgets; other widgets and styles are kept.
+
+= 2.3.0 =
+Required for applying Sorank SEO audit fixes to existing articles. Only the fields you approve in Sorank are changed, and Elementor layouts are preserved.
+
+= 2.2.0 =
+Enables faster source audits through the existing secure Sorank connection. The endpoint is read-only and does not modify posts.
 
 = 2.1.6 =
 Recommended update if your site uses All-In-One Security (AIOS). Sorank can sync categories and publish without disabling "Disallow unauthorized REST requests".

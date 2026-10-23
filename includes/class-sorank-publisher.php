@@ -6,7 +6,8 @@
  * The whole flow runs inside a single Sorank → plugin request. The plugin
  * pulls images from Supabase (or any public URL) via wp_remote_get, uploads
  * them to the Media Library with media_handle_sideload, rewrites the HTML,
- * then saves the post. Source-keyed requests reserve a draft before image I/O.
+ * then saves the post and its SEO fields (Sorank_Seo_Meta). Source-keyed
+ * requests reserve a draft before image I/O.
  */
 
 declare(strict_types=1);
@@ -19,11 +20,55 @@ class Sorank_Publisher
 {
     private Sorank_Elementor_Data $elementor_data;
     private ?Sorank_Publication_Registry $publication_registry;
+    private Sorank_Seo_Meta $seo_meta;
 
-    public function __construct(?Sorank_Elementor_Data $elementor_data = null, ?Sorank_Publication_Registry $publication_registry = null)
+    /** post_author of the posts and attachments a write creates; null keeps WordPress's default. */
+    private ?int $author_id = null;
+
+    public function __construct(?Sorank_Elementor_Data $elementor_data = null, ?Sorank_Publication_Registry $publication_registry = null, ?Sorank_Seo_Meta $seo_meta = null)
     {
         $this->elementor_data = $elementor_data ?? new Sorank_Elementor_Data();
         $this->publication_registry = $publication_registry;
+        $this->seo_meta = $seo_meta ?? new Sorank_Seo_Meta();
+    }
+
+    /**
+     * Run $write with an explicit post_author for the posts and attachments it
+     * creates. Updates keep the stored author.
+     *
+     * Token-authenticated writes run as the pairing administrator (for the
+     * HTML filter only); passing the request's own user here keeps the
+     * authorship of earlier versions, where WordPress assigned the user of the
+     * REST request (none for a bearer token) instead of that administrator.
+     *
+     * @template T
+     * @param callable(): T $write
+     * @return T
+     */
+    public function with_author(int $author_id, callable $write)
+    {
+        $previous = $this->author_id;
+        $this->author_id = max(0, $author_id);
+        try {
+            return $write();
+        } finally {
+            $this->author_id = $previous;
+        }
+    }
+
+    /**
+     * Add the explicit author, when one is set, to a post or attachment insert.
+     *
+     * @param array<string, mixed> $postarr
+     * @return array<string, mixed>
+     */
+    private function with_post_author(array $postarr): array
+    {
+        if ($this->author_id !== null) {
+            $postarr['post_author'] = $this->author_id;
+        }
+
+        return $postarr;
     }
 
     /**
@@ -153,7 +198,7 @@ class Sorank_Publisher
             if ($category_id > 0) {
                 $placeholder['post_category'] = [$category_id];
             }
-            $reserved = wp_insert_post($placeholder, true);
+            $reserved = wp_insert_post($this->with_post_author($placeholder), true);
             if (is_wp_error($reserved) || !$reserved) {
                 return new \WP_Error('sorank_insert_failed', 'WordPress could not reserve the article.', ['status' => 500]);
             }
@@ -205,10 +250,9 @@ class Sorank_Publisher
             'post_excerpt' => wp_strip_all_tags($excerpt),
             'post_status' => $article_id !== '' ? $reserved_status : $status,
             'post_name' => $slug,
-            'meta_input' => $this->build_seo_meta($seo_meta),
         ];
         if ($article_id !== '') {
-            $postarr['meta_input']['_sorank_source_article_id'] = $article_id;
+            $postarr['meta_input'] = ['_sorank_source_article_id' => $article_id];
         }
         if ($category_id > 0) {
             $postarr['post_category'] = [$category_id];
@@ -222,7 +266,7 @@ class Sorank_Publisher
             unset($postarr['post_name']);
             $saved = wp_update_post($postarr, true);
         } else {
-            $saved = wp_insert_post($postarr, true);
+            $saved = wp_insert_post($this->with_post_author($postarr), true);
             $post_id = is_wp_error($saved) ? 0 : (int) $saved;
         }
 
@@ -233,6 +277,7 @@ class Sorank_Publisher
                 ['status' => 500]
             );
         }
+        $this->seo_meta->write((int) $post_id, $this->seo_fields($seo_meta));
 
         // 4. Attach featured image.
         if ($featured_id !== null) {
@@ -296,13 +341,21 @@ class Sorank_Publisher
      *
      * Mirrors publish() but targets an existing post id rather than inserting a
      * new one: it re-sideloads any new Supabase images, rewrites the in-body
-     * URLs, refreshes Yoast/RankMath meta, Elementor data, the featured image,
+     * URLs, refreshes the SEO fields (Yoast, Rank Math, native), Elementor data, the featured image,
      * category and slug, and honors the requested status. Sorank is the source
      * of truth for managed articles, so this overwrites the WordPress-side copy.
      *
-     * The slug is NOT bounced for collisions here: an update keeps the post's
-     * own slug, and WordPress already excludes the post itself from the uniqueness
-     * check, so re-saving the same slug is a no-op rather than an error.
+     * The slug is NOT bounced for collisions here: the payload carries the
+     * article's slug (the post's own, or a new one Sorank checked for conflicts,
+     * such as the year-less slug of an audit rewrite). WordPress excludes the
+     * post itself from the uniqueness check, so re-saving the same slug is a
+     * no-op, and renaming a published post keeps the old slug in _wp_old_slug,
+     * which WordPress core redirects to the new URL.
+     *
+     * `force_elementor_document: true` (plugin 2.4.0) rewrites the post's
+     * Elementor layout with the Sorank document even when the Theme Builder
+     * compatibility option is on, for an audit rewrite that replaces a layout
+     * built in the Elementor editor.
      *
      * @param int                  $post_id Target post id (must be an existing post).
      * @param array<string, mixed> $params  Decoded JSON payload from POST /sorank/v1/articles/update.
@@ -332,6 +385,10 @@ class Sorank_Publisher
         if ($title === '' || $content_html === '') {
             return new \WP_Error('sorank_invalid_payload', 'Title and content_html are required.', ['status' => 400]);
         }
+        if (array_key_exists('force_elementor_document', $params) && !is_bool($params['force_elementor_document'])) {
+            return new \WP_Error('sorank_invalid_payload', 'force_elementor_document must be a boolean.', ['status' => 400]);
+        }
+        $force_elementor_document = ($params['force_elementor_document'] ?? false) === true;
 
         if ($category_id > 0 && !term_exists($category_id, 'category')) {
             return new \WP_Error('sorank_category_not_found', 'The requested category does not exist on this site.', ['status' => 400]);
@@ -378,7 +435,6 @@ class Sorank_Publisher
             'post_content' => $content_html,
             'post_excerpt' => wp_strip_all_tags($excerpt),
             'post_status' => $status,
-            'meta_input' => $this->build_seo_meta($seo_meta),
         ];
         if ($slug !== '') {
             $postarr['post_name'] = $slug;
@@ -391,6 +447,7 @@ class Sorank_Publisher
         if (is_wp_error($updated)) {
             return new \WP_Error('sorank_update_failed', $updated->get_error_message(), ['status' => 500]);
         }
+        $this->seo_meta->write($post_id, $this->seo_fields($seo_meta));
 
         // 4. Attach featured image.
         if ($featured_id !== null) {
@@ -400,7 +457,7 @@ class Sorank_Publisher
         // 5. Elementor compatibility (same shape as the create path). Report back whether
         // the post is Elementor-managed so Sorank can gate exchange placements on hosts
         // whose plugin is too old to render a retroactive edit under Elementor.
-        $is_elementor = $this->apply_elementor_compat($post_id, $content_html);
+        $is_elementor = $this->apply_elementor_compat($post_id, $content_html, $force_elementor_document);
 
         return [
             'post_id' => $post_id,
@@ -475,41 +532,78 @@ class Sorank_Publisher
      * In both cases we force `_wp_page_template = default` because Theme Builder
      * also bypasses posts whose page template is `elementor_canvas` or
      * `elementor_header_footer`.
+     *
+     * $force_document (update only) replaces a layout built in the Elementor
+     * editor (`_elementor_edit_mode = builder`) with the Sorank document,
+     * whatever the option and also while Elementor is inactive, so the previous
+     * layout never comes back. A plain post (not built in Elementor) is left to
+     * the option: forcing it would set the builder mode and silently bypass the
+     * site's Theme Builder template.
      */
-    protected function apply_elementor_compat(int $post_id, string $content_html): bool
+    protected function apply_elementor_compat(int $post_id, string $content_html, bool $force_document = false): bool
     {
-        if (!$this->elementor_data->is_active()) {
+        $forced = $force_document &&
+            (string) get_post_meta($post_id, '_elementor_edit_mode', true) === 'builder';
+        if (!$forced && !$this->elementor_data->is_active()) {
             return false;
         }
 
         $theme_builder_compat = (bool) get_option('sorank_theme_builder_compat', false);
 
-        if (!$theme_builder_compat) {
-            $json = $this->elementor_data->build_for_html($content_html);
-            update_post_meta($post_id, '_elementor_edit_mode', 'builder');
-            update_post_meta($post_id, '_elementor_data', wp_slash($json));
-            update_post_meta($post_id, '_elementor_version', $this->elementor_data->current_version());
-            update_post_meta($post_id, '_elementor_template_type', 'wp-post');
-
-            // A retroactive edit rewrites _elementor_data, but Elementor keeps serving a
-            // cached render (compiled CSS files + cached element markup) that shows the OLD
-            // body until the cache is rebuilt, so a freshly woven link never appears on the
-            // published page. Purge this post's Elementor caches so the front-end re-renders
-            // from the new document. Guarded so it is a no-op when Elementor is absent.
-            delete_post_meta($post_id, '_elementor_css');
-            delete_post_meta($post_id, '_elementor_page_assets');
-            delete_post_meta($post_id, '_elementor_element_cache');
-            if (class_exists('\\Elementor\\Plugin')) {
-                $elementor = \Elementor\Plugin::instance();
-                if (isset($elementor->files_manager) && method_exists($elementor->files_manager, 'clear_cache')) {
-                    $elementor->files_manager->clear_cache();
-                }
-            }
+        if ($forced || !$theme_builder_compat) {
+            $this->write_elementor_document($post_id, $content_html);
         }
 
         update_post_meta($post_id, '_wp_page_template', 'default');
 
         return true;
+    }
+
+    /**
+     * Write Sorank's single-widget Elementor document for $content_html and
+     * purge the post's Elementor render caches. Shared by the create/update
+     * compatibility path and by partial body patches of Sorank-shaped
+     * Elementor documents (Sorank_Article_Editor).
+     */
+    public function write_elementor_document(int $post_id, string $content_html): void
+    {
+        $json = $this->elementor_data->build_for_html($content_html);
+        update_post_meta($post_id, '_elementor_edit_mode', 'builder');
+        update_post_meta($post_id, '_elementor_data', wp_slash($json));
+        update_post_meta($post_id, '_elementor_version', $this->elementor_data->current_version());
+        update_post_meta($post_id, '_elementor_template_type', 'wp-post');
+        $this->purge_elementor_cache($post_id);
+    }
+
+    /**
+     * Store an edited Elementor layout (widget-level body patch of a document
+     * built in the Elementor editor) and purge its render caches. The edit mode,
+     * Elementor version and template type of the layout are kept.
+     *
+     * @param string $json JSON-encoded `_elementor_data` (unslashed).
+     */
+    public function write_elementor_layout(int $post_id, string $json): void
+    {
+        update_post_meta($post_id, '_elementor_data', wp_slash($json));
+        $this->purge_elementor_cache($post_id);
+    }
+
+    private function purge_elementor_cache(int $post_id): void
+    {
+        // A retroactive edit rewrites _elementor_data, but Elementor keeps serving a
+        // cached render (compiled CSS files + cached element markup) that shows the OLD
+        // body until the cache is rebuilt, so a freshly woven link never appears on the
+        // published page. Purge this post's Elementor caches so the front-end re-renders
+        // from the new document. Guarded so it is a no-op when Elementor is absent.
+        delete_post_meta($post_id, '_elementor_css');
+        delete_post_meta($post_id, '_elementor_page_assets');
+        delete_post_meta($post_id, '_elementor_element_cache');
+        if (class_exists('\\Elementor\\Plugin')) {
+            $elementor = \Elementor\Plugin::instance();
+            if (isset($elementor->files_manager) && method_exists($elementor->files_manager, 'clear_cache')) {
+                $elementor->files_manager->clear_cache();
+            }
+        }
     }
 
     /**
@@ -543,7 +637,7 @@ class Sorank_Publisher
             $post_data['post_excerpt'] = $caption;
         }
 
-        $attachment_id = media_handle_sideload($file_array, 0, null, $post_data);
+        $attachment_id = media_handle_sideload($file_array, 0, null, $this->with_post_author($post_data));
 
         if (is_wp_error($attachment_id)) {
             if (file_exists((string) $tmp)) {
@@ -564,32 +658,27 @@ class Sorank_Publisher
     }
 
     /**
-     * Map Sorank seo_meta fields to both Yoast and RankMath meta keys.
-     * Writing both is harmless when only one plugin is active and
-     * keeps the integration resilient to SEO plugin switches.
+     * SEO fields of a create/update payload for Sorank_Seo_Meta::write(), which
+     * stores them for Yoast SEO, Rank Math and the Sorank-native head output
+     * (sites without an SEO plugin). Sorank owns managed articles, so a field
+     * absent from the payload is cleared like before rather than left stale.
      *
-     * @param array<string, string> $seo
-     * @return array<string, string>
+     * @param array<string, mixed> $seo
+     * @return array{title: string, description: string, focus_keyword: string}
      */
-    public function build_seo_meta(array $seo): array
+    private function seo_fields(array $seo): array
     {
-        $description = isset($seo['description']) ? (string) $seo['description'] : '';
-        $focus = isset($seo['focus_keyword']) ? (string) $seo['focus_keyword'] : '';
-        $title = isset($seo['title']) ? (string) $seo['title'] : '';
+        $fields = [];
+        foreach (['title', 'description', 'focus_keyword'] as $field) {
+            $value = $seo[$field] ?? '';
+            $fields[$field] = is_scalar($value) ? Sorank_Seo_Meta::sanitize_text((string) $value) : '';
+        }
 
-        return [
-            // Yoast SEO.
-            '_yoast_wpseo_metadesc' => $description,
-            '_yoast_wpseo_focuskw' => $focus,
-            '_yoast_wpseo_title' => $title,
-            // Rank Math.
-            'rank_math_description' => $description,
-            'rank_math_focus_keyword' => $focus,
-            'rank_math_title' => $title,
-        ];
+        /** @var array{title: string, description: string, focus_keyword: string} $fields */
+        return $fields;
     }
 
-    protected function require_media_includes(): void
+    public function require_media_includes(): void
     {
         require_once ABSPATH . 'wp-admin/includes/media.php';
         require_once ABSPATH . 'wp-admin/includes/file.php';

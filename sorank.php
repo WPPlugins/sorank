@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       Sorank
  * Description:       Official Sorank connector for WordPress. One-click pairing with your Sorank account, secure REST API for article publishing and category sync. Replaces Application Passwords.
- * Version:           2.1.6
+ * Version:           2.4.0
  * Requires at least: 5.6
  * Tested up to:      7.1
  * Requires PHP:      7.4
@@ -19,7 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'SORANK_VERSION', '2.1.6' );
+define( 'SORANK_VERSION', '2.4.0' );
 define( 'SORANK_FILE', __FILE__ );
 define( 'SORANK_DIR', plugin_dir_path( __FILE__ ) );
 define( 'SORANK_URL', plugin_dir_url( __FILE__ ) );
@@ -50,6 +50,8 @@ require_once SORANK_DIR . 'includes/class-sorank-pairing.php';
 require_once SORANK_DIR . 'includes/class-sorank-elementor-data.php';
 require_once SORANK_DIR . 'includes/class-sorank-publication-registry.php';
 require_once SORANK_DIR . 'includes/class-sorank-publisher.php';
+require_once SORANK_DIR . 'includes/class-sorank-seo-meta.php';
+require_once SORANK_DIR . 'includes/class-sorank-article-editor.php';
 require_once SORANK_DIR . 'includes/class-sorank-rest-controller.php';
 require_once SORANK_DIR . 'includes/class-sorank-admin-page.php';
 
@@ -95,13 +97,16 @@ function sorank_bootstrap() {
 	$token_store    = new Sorank_Token_Store( $encryption );
 	$pairing        = new Sorank_Pairing( $token_store );
 	$elementor_data = new Sorank_Elementor_Data();
-	$publisher      = new Sorank_Publisher( $elementor_data );
+	$seo_meta       = new Sorank_Seo_Meta();
+	$publisher      = new Sorank_Publisher( $elementor_data, null, $seo_meta );
+	$editor         = new Sorank_Article_Editor( $publisher, $elementor_data, $seo_meta );
 
-	$rest  = new Sorank_REST_Controller( $token_store, $publisher );
+	$rest  = new Sorank_REST_Controller( $token_store, $publisher, $editor, $seo_meta );
 	$admin = new Sorank_Admin_Page( $token_store, $pairing );
 
 	$rest->register_hooks();
 	$admin->register_hooks();
+	$seo_meta->register_front_hooks();
 }
 add_action( 'plugins_loaded', 'sorank_bootstrap', 20 );
 

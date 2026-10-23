@@ -23,12 +23,33 @@ class Sorank_REST_Controller
 
     private Sorank_Token_Store $token_store;
 
+    /**
+     * Capabilities advertised by GET /site so Sorank can gate features on the
+     * installed plugin without probing each route. Plugin 2.4.0 adds
+     * articles.elementor_patch (body patches inside the widgets of Elementor
+     * layouts) and articles.force_elementor_document (full update overwriting
+     * an Elementor layout with the Sorank document).
+     */
+    public const CAPABILITIES = [
+        'articles.read',
+        'articles.patch',
+        'articles.json_ld',
+        'articles.elementor_patch',
+        'articles.force_elementor_document',
+    ];
+
     private Sorank_Publisher $publisher;
 
-    public function __construct(Sorank_Token_Store $token_store, Sorank_Publisher $publisher)
+    private Sorank_Article_Editor $editor;
+
+    private Sorank_Seo_Meta $seo_meta;
+
+    public function __construct(Sorank_Token_Store $token_store, Sorank_Publisher $publisher, ?Sorank_Article_Editor $editor = null, ?Sorank_Seo_Meta $seo_meta = null)
     {
         $this->token_store = $token_store;
         $this->publisher = $publisher;
+        $this->seo_meta = $seo_meta ?? new Sorank_Seo_Meta();
+        $this->editor = $editor ?? new Sorank_Article_Editor($publisher, null, $this->seo_meta);
     }
 
     public function register_hooks(): void
@@ -92,9 +113,34 @@ class Sorank_REST_Controller
             'permission_callback' => $auth,
         ]);
 
+        register_rest_route(self::NAMESPACE, '/articles', [
+            'methods' => 'GET',
+            'callback' => [$this, 'handle_list_articles'],
+            'permission_callback' => $auth,
+            'args' => [
+                'page' => ['default' => 1, 'sanitize_callback' => 'absint'],
+                'per_page' => ['default' => 100, 'sanitize_callback' => 'absint'],
+            ],
+        ]);
+
         register_rest_route(self::NAMESPACE, '/articles/update', [
             'methods' => 'POST',
             'callback' => [$this, 'handle_update_article'],
+            'permission_callback' => $auth,
+        ]);
+
+        register_rest_route(self::NAMESPACE, '/articles/(?P<id>\\d+)', [
+            'methods' => 'GET',
+            'callback' => [$this, 'handle_get_article'],
+            'permission_callback' => $auth,
+            'args' => [
+                'id' => ['sanitize_callback' => 'absint'],
+            ],
+        ]);
+
+        register_rest_route(self::NAMESPACE, '/articles/patch', [
+            'methods' => 'POST',
+            'callback' => [$this, 'handle_patch_article'],
             'permission_callback' => $auth,
         ]);
 
@@ -147,6 +193,11 @@ class Sorank_REST_Controller
             'site_url' => (string) get_site_url(),
             'admin_email' => (string) get_bloginfo('admin_email'),
             'wp_version' => (string) get_bloginfo('version'),
+            'capabilities' => self::CAPABILITIES,
+            // SEO plugin rendering the head (yoast, rank_math, other, none). Sorank
+            // only patches SEO fields where they reach the page: Yoast SEO, Rank
+            // Math or the native output; another SEO plugin ignores those keys.
+            'seo_plugin' => $this->seo_meta->active_plugin(),
             'plugin_version' => SORANK_VERSION,
         ];
 
@@ -244,9 +295,67 @@ class Sorank_REST_Controller
             return $this->respond(['code' => 'sorank_invalid_payload', 'message' => 'Request body must be JSON'], 400);
         }
 
-        $result = $this->publisher->publish($body);
+        $result = $this->as_pairing_user(function () use ($body) {
+            return $this->publisher->publish($body);
+        });
 
         return $this->respond_publisher_result($result);
+    }
+
+    /**
+     * Return one read-only page of published posts for Sorank's source audit.
+     * The response contains provider references and HTML, but never mutates a
+     * post. The active SEO plugin's description is preferred over the
+     * editorial excerpt.
+     */
+    public function handle_list_articles(\WP_REST_Request $request): \WP_REST_Response
+    {
+        $page = max(1, (int) $request->get_param('page'));
+        $per_page = min(100, max(1, (int) $request->get_param('per_page')));
+        $query = new \WP_Query([
+            'post_type' => 'post',
+            'post_status' => 'publish',
+            'posts_per_page' => $per_page,
+            'paged' => $page,
+            'orderby' => 'modified',
+            'order' => 'DESC',
+            'no_found_rows' => false,
+            'ignore_sticky_posts' => true,
+        ]);
+
+        $items = [];
+        foreach ($query->posts as $post) {
+            // Only the SEO plugin that renders the head is a source of truth. A
+            // leftover key of an inactive plugin, an empty field or an SEO plugin
+            // Sorank does not read falls back to the excerpt; the *_fallback
+            // source lets Sorank replace it with the rendered head description.
+            $seo = $this->seo_meta->read((int) $post->ID);
+            $description_source = Sorank_Seo_Meta::description_source($seo);
+            $description = $description_source === Sorank_Seo_Meta::DESCRIPTION_SOURCE_EXCERPT
+                ? (string) $post->post_excerpt
+                : (string) $seo['description'];
+
+            $featured_image = get_the_post_thumbnail_url((int) $post->ID, 'full');
+            $items[] = [
+                'post_id' => (int) $post->ID,
+                'slug' => (string) $post->post_name,
+                'status' => (string) $post->post_status,
+                'link' => (string) get_permalink((int) $post->ID),
+                'title' => (string) get_the_title((int) $post->ID),
+                'content_html' => (string) $post->post_content,
+                'meta_description' => $description,
+                'meta_description_source' => $description_source,
+                'featured_image_url' => is_string($featured_image) ? $featured_image : '',
+                'modified_gmt' => (string) get_post_modified_time('c', true, $post),
+                'revision' => (string) $post->post_modified_gmt,
+            ];
+        }
+
+        return $this->respond([
+            'items' => $items,
+            'total' => (int) $query->found_posts,
+            'next_page' => $page < (int) $query->max_num_pages ? $page + 1 : null,
+        ], 200);
     }
 
     /**
@@ -264,7 +373,9 @@ class Sorank_REST_Controller
 
         $post_id = isset($body['post_id']) ? (int) $body['post_id'] : 0;
 
-        $result = $this->publisher->update($post_id, $body);
+        $result = $this->as_pairing_user(function () use ($post_id, $body) {
+            return $this->publisher->update($post_id, $body);
+        });
 
         return $this->respond_publisher_result($result);
     }
@@ -285,9 +396,133 @@ class Sorank_REST_Controller
         $post_id = isset($body['post_id']) ? (int) $body['post_id'] : 0;
         $status = isset($body['status']) ? (string) $body['status'] : '';
 
-        $result = $this->publisher->set_status($post_id, $status);
+        $result = $this->as_pairing_user(function () use ($post_id, $status) {
+            return $this->publisher->set_status($post_id, $status);
+        });
 
         return $this->respond_publisher_result($result);
+    }
+
+    /**
+     * Full single-post read used by Sorank audit fixes to snapshot a post
+     * before a patch and to re-apply fixes on the live body.
+     */
+    public function handle_get_article(\WP_REST_Request $request): \WP_REST_Response
+    {
+        $result = $this->editor->read((int) $request->get_param('id'));
+
+        return $this->respond_publisher_result($result);
+    }
+
+    /**
+     * Partial update of an existing post. Only the keys present in the body
+     * are written; see Sorank_Article_Editor::patch() for the contract.
+     */
+    public function handle_patch_article(\WP_REST_Request $request): \WP_REST_Response
+    {
+        $body = $request->get_json_params();
+        if (!is_array($body)) {
+            return $this->respond(['code' => 'sorank_invalid_payload', 'message' => 'Request body must be JSON'], 400);
+        }
+
+        $result = $this->as_pairing_user(function () use ($body) {
+            return $this->editor->patch($body);
+        });
+
+        return $this->respond_publisher_result($result);
+    }
+
+    /** Post columns that WordPress's save filters (kses) rewrite on every save. */
+    private const PRESERVED_COLUMNS = ['post_content', 'post_content_filtered', 'post_title', 'post_excerpt'];
+
+    /**
+     * Run a token-authenticated post write with the pairing user's capabilities.
+     *
+     * Bearer-token requests carry no WordPress session. The write runs as the
+     * administrator who paired the site, so wp_set_current_user() makes
+     * kses_init() apply that user's real unfiltered_html capability: a
+     * single-site administrator keeps iframes, scripts, forms, SVG and inline
+     * styles exactly like their own saves, while a multisite site
+     * administrator who is not a super admin, a site defining
+     * DISALLOW_UNFILTERED_HTML, or a site whose pairing user is unknown
+     * (paired before 2.3.0, or the user was deleted) keeps the HTML filter.
+     *
+     * When the filter applies, a Sorank body sent with the write is filtered
+     * like the same user's own edit. A column the write does not change (the
+     * body of a metadata-only patch or a status change, for example) is put
+     * back byte-identical, because wp_update_post() re-saves every stored
+     * column and kses would otherwise strip markup Sorank never sent.
+     *
+     * @param callable(): mixed $write
+     * @return mixed
+     */
+    private function as_pairing_user(callable $write)
+    {
+        $previous_user = get_current_user_id();
+        $paired_user = $this->token_store->get_paired_user_id();
+        if ($paired_user > 0 && get_userdata($paired_user) instanceof \WP_User) {
+            wp_set_current_user($paired_user);
+        }
+        // WordPress runs kses_init() on set_current_user; run it again in case
+        // that hook was removed so the filters always match the current user.
+        kses_init();
+
+        $preserve = null;
+        if (has_filter('content_save_pre', 'wp_filter_post_kses') !== false) {
+            $preserve = static function ($data, $postarr, $unsanitized_postarr = null) {
+                return self::keep_unchanged_columns($data, $postarr, $unsanitized_postarr);
+            };
+            add_filter('wp_insert_post_data', $preserve, PHP_INT_MAX, 3);
+        }
+
+        try {
+            // Authorship is not part of the pairing: posts and attachments
+            // keep the author of the REST request itself, as before 2.3.0.
+            return $this->publisher->with_author($previous_user, $write);
+        } finally {
+            if ($preserve !== null) {
+                remove_filter('wp_insert_post_data', $preserve, PHP_INT_MAX);
+            }
+            wp_set_current_user($previous_user);
+            kses_init();
+        }
+    }
+
+    /**
+     * wp_insert_post_data callback (its $unsanitized_postarr argument exists
+     * since WordPress 5.4.1): on an update, restore the stored value of
+     * each preserved column whose submitted value equals what is stored, so
+     * save filters cannot alter a column the write did not change. Columns
+     * the write changes keep their filtered value.
+     *
+     * @param array<string, mixed>      $data                Slashed, sanitized post data about to be saved.
+     * @param array<string, mixed>      $postarr             Sanitized post array.
+     * @param array<string, mixed>|null $unsanitized_postarr Slashed post array as submitted.
+     * @return array<string, mixed>
+     */
+    public static function keep_unchanged_columns($data, $postarr, $unsanitized_postarr): array
+    {
+        $data = is_array($data) ? $data : [];
+        // Only updates carry an ID; an insert has no stored column to keep.
+        $post_id = is_array($postarr) && isset($postarr['ID']) ? (int) $postarr['ID'] : 0;
+        if ($post_id <= 0 || !is_array($unsanitized_postarr)) {
+            return $data;
+        }
+        $stored = get_post($post_id);
+        if (!($stored instanceof \WP_Post)) {
+            return $data;
+        }
+        foreach (self::PRESERVED_COLUMNS as $column) {
+            if (!array_key_exists($column, $data) || !array_key_exists($column, $unsanitized_postarr)) {
+                continue;
+            }
+            $current = (string) $stored->{$column};
+            if (wp_unslash((string) $unsanitized_postarr[$column]) === $current) {
+                $data[$column] = wp_slash($current);
+            }
+        }
+
+        return $data;
     }
 
     public function handle_disconnect(\WP_REST_Request $request): \WP_REST_Response
@@ -309,13 +544,16 @@ class Sorank_REST_Controller
             /** @var \WP_Error $result */
             $data = $result->get_error_data();
             $status = is_array($data) && isset($data['status']) ? (int) $data['status'] : 500;
-            return $this->respond(
-                [
-                    'code' => (string) $result->get_error_code(),
-                    'message' => (string) $result->get_error_message(),
-                ],
-                $status
-            );
+            $payload = [
+                'code' => (string) $result->get_error_code(),
+                'message' => (string) $result->get_error_message(),
+            ];
+            // Errors may expose extra machine-readable fields (e.g. the current
+            // revision of a source_changed conflict) under data.response.
+            if (is_array($data) && isset($data['response']) && is_array($data['response'])) {
+                $payload = array_merge($data['response'], $payload);
+            }
+            return $this->respond($payload, $status);
         }
 
         return $this->respond($result, 200);

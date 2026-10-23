@@ -19,6 +19,8 @@ class Sorank_Token_Store
     public const OPTION_EMAIL = 'sorank_connected_email';
     public const OPTION_CONNECTED_AT = 'sorank_connected_at';
     public const OPTION_SITE_URL = 'sorank_connected_site_url';
+    /** WordPress user who paired the site; Sorank writes run with this user's capabilities. */
+    public const OPTION_PAIRED_USER = 'sorank_paired_user_id';
 
     private Sorank_Encryption $encryption;
 
@@ -54,6 +56,29 @@ class Sorank_Token_Store
         delete_option(self::OPTION_EMAIL);
         delete_option(self::OPTION_SITE_URL);
         delete_option(self::OPTION_CONNECTED_AT);
+        delete_option(self::OPTION_PAIRED_USER);
+    }
+
+    /**
+     * Record the WordPress user whose capabilities apply to Sorank writes.
+     * Called with the administrator who completes the pairing.
+     */
+    public function save_paired_user_id(int $user_id): void
+    {
+        if ($user_id > 0) {
+            update_option(self::OPTION_PAIRED_USER, $user_id, false);
+        }
+    }
+
+    /**
+     * The pairing user id, or 0 when unknown (sites paired before 2.3.0 until
+     * an administrator records one, or after a disconnect).
+     */
+    public function get_paired_user_id(): int
+    {
+        $stored = get_option(self::OPTION_PAIRED_USER, 0);
+
+        return is_numeric($stored) ? max(0, (int) $stored) : 0;
     }
 
     public function get_token(): ?string

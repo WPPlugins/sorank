@@ -44,6 +44,7 @@ class Sorank_Admin_Page
         add_action('admin_menu', [$this, 'register_menu']);
         add_action('admin_init', [$this, 'handle_actions']);
         add_action('admin_init', [$this, 'handle_pairing_callback']);
+        add_action('admin_init', [$this, 'record_legacy_pairing_user']);
     }
 
     public function register_menu(): void
@@ -143,12 +144,44 @@ class Sorank_Admin_Page
             );
             return;
         }
+        // Sorank writes run with the capabilities of the administrator who paired the site.
+        $this->token_store->save_paired_user_id(get_current_user_id());
 
         $this->set_notice('success', __('Sorank is connected.', 'sorank'));
 
         // Strip query params so a refresh does not retry the exchange.
         wp_safe_redirect(admin_url('admin.php?page=' . self::PAGE_SLUG . '&sorank_connected=1'));
         exit;
+    }
+
+    /**
+     * Sites paired before 2.3.0 have no stored pairing user, so Sorank writes
+     * keep WordPress's HTML filter and only preserve the stored body on
+     * metadata and status changes. On a single site, the first administrator
+     * who opens the WordPress admin while the site is connected is recorded
+     * as the pairing user, provided WordPress already lets them save
+     * unfiltered HTML (manage_options to pair and disconnect, unfiltered_html
+     * so the recording grants no trust their own edits do not have).
+     *
+     * Multisite never records a pairing user passively: the visitor may be a
+     * super admin (or be in the network admin) whose unfiltered HTML the
+     * subsite's own administrators do not have. Sorank writes there keep the
+     * HTML filter and the body preservation until an administrator connects
+     * the site again, which records that administrator explicitly.
+     */
+    public function record_legacy_pairing_user(): void
+    {
+        if (!is_admin() || is_multisite()) {
+            return;
+        }
+        if (!current_user_can('manage_options') || !current_user_can('unfiltered_html')) {
+            return;
+        }
+        if ($this->token_store->get_paired_user_id() > 0 || !$this->token_store->is_connected()) {
+            return;
+        }
+
+        $this->token_store->save_paired_user_id(get_current_user_id());
     }
 
     public function render(): void
