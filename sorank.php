@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       Sorank
  * Description:       Official Sorank connector for WordPress. One-click pairing with your Sorank account, secure REST API for article publishing and category sync. Replaces Application Passwords.
- * Version:           2.4.0
+ * Version:           2.4.1
  * Requires at least: 5.6
  * Tested up to:      7.1
  * Requires PHP:      7.4
@@ -19,7 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'SORANK_VERSION', '2.4.0' );
+define( 'SORANK_VERSION', '2.4.1' );
 define( 'SORANK_FILE', __FILE__ );
 define( 'SORANK_DIR', plugin_dir_path( __FILE__ ) );
 define( 'SORANK_URL', plugin_dir_url( __FILE__ ) );
@@ -102,11 +102,12 @@ function sorank_bootstrap() {
 	$editor         = new Sorank_Article_Editor( $publisher, $elementor_data, $seo_meta );
 
 	$rest  = new Sorank_REST_Controller( $token_store, $publisher, $editor, $seo_meta );
-	$admin = new Sorank_Admin_Page( $token_store, $pairing );
+	$admin = new Sorank_Admin_Page( $token_store, $pairing, $elementor_data );
 
 	$rest->register_hooks();
 	$admin->register_hooks();
 	$seo_meta->register_front_hooks();
+	add_action( 'admin_init', array( $publisher, 'maybe_repair_generated_documents' ) );
 }
 add_action( 'plugins_loaded', 'sorank_bootstrap', 20 );
 
@@ -207,11 +208,10 @@ function sorank_ensure_elementor_compat( $post, $request, $creating ) {
 		return;
 	}
 
-	$theme_builder_compat = (bool) get_option( 'sorank_theme_builder_compat', false );
+	$generator = new Sorank_Elementor_Data();
 
-	if ( ! $theme_builder_compat ) {
-		$generator = new Sorank_Elementor_Data();
-		$json      = $generator->build_for_html( $content );
+	if ( ! $generator->theme_builder_compat() ) {
+		$json = $generator->build_for_html( $content );
 
 		update_post_meta( $post->ID, '_elementor_edit_mode', 'builder' );
 		update_post_meta( $post->ID, '_elementor_data', wp_slash( $json ) );

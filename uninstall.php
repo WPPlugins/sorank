@@ -24,6 +24,8 @@ $sorank_options = array(
 	'sorank_connected_at',
 	'sorank_paired_user_id',
 	'sorank_theme_builder_compat',
+	'sorank_generated_layout_repair',
+	'sorank_generated_layout_repair_offset',
 );
 
 foreach ( $sorank_options as $sorank_option_key ) {

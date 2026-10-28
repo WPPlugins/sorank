@@ -37,9 +37,113 @@ class Sorank_Elementor_Data
     /** Heading tags Elementor offers (header_size). */
     private const HEADING_TAGS = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'div', 'span', 'p'];
 
+    /** Admin option forcing the Theme Builder compatibility mode. */
+    public const OPTION_THEME_BUILDER_COMPAT = 'sorank_theme_builder_compat';
+    /** Elementor Pro template types rendered in the "single" location. */
+    private const SINGLE_TEMPLATE_TYPES = ['single-post', 'single'];
+    /**
+     * `include/singular/<name>` display conditions that cover standard posts:
+     * all singular content, posts, or posts selected by category, tag or author.
+     */
+    private const POST_SINGULAR_CONDITIONS = ['', 'post', 'in_category', 'in_category_children', 'in_post_tag', 'post_by_author'];
+
+    /** Per-request cache of has_single_post_template(). */
+    private ?bool $single_post_template = null;
+
     public function is_active(): bool
     {
         return defined('ELEMENTOR_VERSION');
+    }
+
+    /**
+     * Whether Sorank articles must stay plain WordPress posts so the site's
+     * own single post layout renders them (title, featured image, author):
+     * the admin forced it, or an Elementor Pro Theme Builder "Single Post"
+     * template applies to posts. A Sorank Elementor document would put the
+     * post in Elementor's wp-post layout and silently bypass that template.
+     */
+    public function theme_builder_compat(): bool
+    {
+        return (bool) get_option(self::OPTION_THEME_BUILDER_COMPAT, false) || $this->has_single_post_template();
+    }
+
+    /**
+     * Whether a published Elementor Pro Theme Builder single template has a
+     * display condition covering standard posts. Elementor Pro stores each
+     * condition in the template's `_elementor_conditions` meta as a string
+     * such as `include/general` or `include/singular/post`.
+     */
+    public function has_single_post_template(): bool
+    {
+        if ($this->single_post_template !== null) {
+            return $this->single_post_template;
+        }
+        $this->single_post_template = false;
+        if (!$this->is_active() || !$this->is_pro_active()) {
+            return false;
+        }
+
+        // Full posts (not ids) so WordPress primes their meta cache in one query.
+        $templates = get_posts([
+            'post_type' => 'elementor_library',
+            'post_status' => 'publish',
+            'numberposts' => -1,
+            'no_found_rows' => true,
+            // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- Few Elementor library templates; runs once per request.
+            'meta_query' => [
+                ['key' => '_elementor_template_type', 'value' => self::SINGLE_TEMPLATE_TYPES, 'compare' => 'IN'],
+                ['key' => '_elementor_conditions', 'compare' => 'EXISTS'],
+            ],
+        ]);
+        foreach ((array) $templates as $template) {
+            if ($this->conditions_cover_posts(get_post_meta((int) $template->ID, '_elementor_conditions', true))) {
+                $this->single_post_template = true;
+                break;
+            }
+        }
+
+        return $this->single_post_template;
+    }
+
+    /**
+     * HTML wrapped by a document Sorank generated (build_for_html: one
+     * section, one column, one text-editor widget, no other settings), which
+     * can be rebuilt losslessly from HTML. Null for any other document,
+     * including layouts built or edited in the Elementor editor.
+     *
+     * @param array<mixed> $document Decoded `_elementor_data`.
+     */
+    public function generated_document_html(array $document): ?string
+    {
+        $section = $this->single_child($document, 'section', ['structure']);
+        $column = $section !== null ? $this->single_child($section['elements'] ?? null, 'column', ['_column_size', '_inline_size']) : null;
+        $widget = $column !== null ? $this->single_child($column['elements'] ?? null, 'widget', ['editor']) : null;
+        if ($widget === null || ($widget['widgetType'] ?? '') !== 'text-editor' || !empty($widget['elements'])) {
+            return null;
+        }
+        $html = $widget['settings']['editor'] ?? null;
+
+        return is_string($html) ? $html : null;
+    }
+
+    /**
+     * Generated document HTML of a post in Elementor builder mode, or null
+     * when the post is not rendered from a document Sorank generated.
+     */
+    public function post_generated_html(int $post_id): ?string
+    {
+        if ((string) get_post_meta($post_id, '_elementor_edit_mode', true) !== 'builder') {
+            return null;
+        }
+        $raw = get_post_meta($post_id, '_elementor_data', true);
+        $document = is_string($raw) ? json_decode($raw, true) : null;
+
+        return is_array($document) ? $this->generated_document_html($document) : null;
+    }
+
+    public function is_pro_active(): bool
+    {
+        return defined('ELEMENTOR_PRO_VERSION');
     }
 
     public function current_version(): string
@@ -510,6 +614,54 @@ class Sorank_Elementor_Data
         }
 
         return html_entity_decode($raw, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    }
+
+    /**
+     * @param mixed $conditions Stored `_elementor_conditions` meta.
+     */
+    private function conditions_cover_posts($conditions): bool
+    {
+        if (!is_array($conditions)) {
+            return false;
+        }
+        foreach ($conditions as $condition) {
+            $parts = is_string($condition) ? explode('/', $condition) : [];
+            if (($parts[0] ?? '') !== 'include') {
+                continue;
+            }
+            $group = $parts[1] ?? '';
+            $name = $parts[2] ?? '';
+            // `include/singular/post/<id>` targets one post, not every post.
+            $one_post = $name === 'post' && count($parts) > 3;
+            if ($group === 'general' ||
+                ($group === 'singular' && !$one_post && in_array($name, self::POST_SINGULAR_CONDITIONS, true))) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param mixed         $elements
+     * @param array<string> $allowed_settings
+     * @return array<string, mixed>|null
+     */
+    private function single_child($elements, string $type, array $allowed_settings): ?array
+    {
+        if (!is_array($elements) || count($elements) !== 1) {
+            return null;
+        }
+        $node = reset($elements);
+        if (!is_array($node) || ($node['elType'] ?? '') !== $type) {
+            return null;
+        }
+        $settings = $node['settings'] ?? [];
+        if (!is_array($settings) || array_diff(array_keys($settings), $allowed_settings) !== []) {
+            return null;
+        }
+
+        return $node;
     }
 
     private function mismatch(string $message): \WP_Error

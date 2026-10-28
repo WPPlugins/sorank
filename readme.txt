@@ -4,7 +4,7 @@ Tags: seo, publishing, rest-api, yoast, rank-math
 Requires at least: 5.6
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 2.4.0
+Stable tag: 2.4.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -111,7 +111,7 @@ The plugin writes both Yoast SEO and Rank Math meta keys on every publish, but y
 
 = Does the plugin work with Elementor? =
 
-Yes. The plugin includes Elementor compatibility: published posts render correctly both on Elementor-powered blog pages and on sites using Elementor Pro Theme Builder "Single Post" templates. The behavior is controlled by the **Elementor Theme Builder compatibility** option on the Sorank settings page. SEO audit fixes you approve in Sorank also apply inside the text, heading and image widgets of posts built in the Elementor editor, without changing their other widgets or styles.
+Yes. The plugin includes Elementor compatibility: published posts render correctly both on Elementor-powered blog pages and on sites using Elementor Pro Theme Builder "Single Post" templates. The plugin detects a "Single Post" template and lets it display Sorank articles; the **Elementor Theme Builder compatibility** option on the Sorank settings page applies the same behavior when no template is detected. SEO audit fixes you approve in Sorank also apply inside the text, heading and image widgets of posts built in the Elementor editor, without changing their other widgets or styles.
 
 = Does the plugin send anything when I am not publishing? =
 
@@ -158,6 +158,7 @@ The plugin stores the following on your WordPress site:
 * `sorank_connected_at`: the Unix timestamp of the pairing.
 * `sorank_paired_user_id`: the ID of the WordPress administrator who connected the site (for a single site connected before 2.3.0, the first administrator allowed to save unfiltered HTML who opens the WordPress admin); Sorank writes run with that user's capabilities. Removed on disconnect.
 * `sorank_theme_builder_compat`: the on/off value of the Elementor Theme Builder compatibility option.
+* `sorank_generated_layout_repair` and `sorank_generated_layout_repair_offset`: progress of the one-time conversion of articles published earlier as an Elementor layout back into standard posts.
 * Short-lived transients prefixed with `sorank_pairing_` containing the PKCE verifier during an in-progress pairing (auto-expire after 10 minutes).
 
 All of these are removed when the plugin is uninstalled through the standard WordPress uninstall flow.
@@ -165,6 +166,11 @@ All of these are removed when the plugin is uninstalled through the standard Wor
 The plugin does not set cookies and does not track site visitors.
 
 == Changelog ==
+
+= 2.4.1 =
+* Fix articles published by Sorank showing no title (H1), featured image or author on sites using an Elementor Pro Theme Builder "Single Post" template: the plugin now detects such a template and saves articles as standard WordPress posts so the template applies, without having to enable the Elementor Theme Builder compatibility option.
+* When the compatibility mode applies (option enabled or template detected), articles Sorank published earlier as an Elementor layout are turned back into standard posts once, from the WordPress admin, so they get the site's single post layout too. Posts not published by Sorank and layouts built in the Elementor editor are never changed.
+* In compatibility mode, a Sorank rewrite that replaces a layout built in the Elementor editor now saves the rewritten article as a standard post, so the Single Post template keeps applying.
 
 = 2.4.0 =
 * Apply Sorank SEO audit body fixes (links, image alt text, image replacements, headings) to posts built in the Elementor editor: `GET /wp-json/sorank/v1/articles/{id}` exposes the static text, heading and image widgets of the layout, and `POST /wp-json/sorank/v1/articles/patch` writes each change into its own widget. Other widgets, the layout and its styles stay untouched, and Elementor's cached render is purged so the live page shows the change.
@@ -230,6 +236,9 @@ The plugin does not set cookies and does not track site visitors.
 * Publishing preserves Yoast SEO, Rank Math, Elementor and OceanWP compatibility.
 
 == Upgrade Notice ==
+
+= 2.4.1 =
+Restores the title, featured image and author of Sorank articles on sites using an Elementor Pro "Single Post" template, including articles already published.
 
 = 2.4.0 =
 Required for applying Sorank SEO audit fixes and rewrites to posts built in the Elementor editor. Fixes change only the affected widgets; other widgets and styles are kept.

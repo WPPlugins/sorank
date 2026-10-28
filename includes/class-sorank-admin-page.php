@@ -22,21 +22,24 @@ class Sorank_Admin_Page
     public const NONCE_CONNECT = 'sorank_connect';
     public const NONCE_DISCONNECT = 'sorank_disconnect';
     public const NONCE_SETTINGS = 'sorank_settings';
-    public const OPTION_THEME_BUILDER_COMPAT = 'sorank_theme_builder_compat';
+    public const OPTION_THEME_BUILDER_COMPAT = Sorank_Elementor_Data::OPTION_THEME_BUILDER_COMPAT;
 
     private Sorank_Token_Store $token_store;
 
     private Sorank_Pairing $pairing;
+
+    private Sorank_Elementor_Data $elementor_data;
 
     /** @var string|null Flash message rendered once at the top of the page. */
     private ?string $notice_message = null;
 
     private string $notice_kind = 'success';
 
-    public function __construct(Sorank_Token_Store $token_store, Sorank_Pairing $pairing)
+    public function __construct(Sorank_Token_Store $token_store, Sorank_Pairing $pairing, ?Sorank_Elementor_Data $elementor_data = null)
     {
         $this->token_store = $token_store;
         $this->pairing = $pairing;
+        $this->elementor_data = $elementor_data ?? new Sorank_Elementor_Data();
     }
 
     public function register_hooks(): void
@@ -223,6 +226,7 @@ class Sorank_Admin_Page
             self::NONCE_SETTINGS
         );
         $theme_builder_compat = (bool) get_option(self::OPTION_THEME_BUILDER_COMPAT, false);
+        $single_post_template_detected = $this->elementor_data->has_single_post_template();
         $plugin_version = SORANK_VERSION;
 
         include SORANK_DIR . 'views/admin-page.php';
@@ -269,6 +273,11 @@ class Sorank_Admin_Page
         // Nonce already verified at the top of handle_actions() via check_admin_referer(self::NONCE_SETTINGS).
         $compat = isset($_POST['sorank_theme_builder_compat']) ? '1' : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing
         update_option(self::OPTION_THEME_BUILDER_COMPAT, $compat === '1' ? 1 : 0);
+        if ($compat === '1') {
+            // Articles published before the option was enabled are repaired on the next request.
+            delete_option(Sorank_Publisher::OPTION_LAYOUT_REPAIR);
+            delete_option(Sorank_Publisher::OPTION_LAYOUT_REPAIR_OFFSET);
+        }
 
         wp_safe_redirect(admin_url('admin.php?page=' . self::PAGE_SLUG . '&sorank_settings_saved=1'));
         exit;

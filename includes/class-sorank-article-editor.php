@@ -186,8 +186,9 @@ class Sorank_Article_Editor
                 update_post_meta((int) $attachment_id, '_wp_attachment_image_alt', wp_slash(sanitize_text_field((string) $alt)));
             }
         } elseif ($touches_body && $current['is_elementor']) {
-            // A Sorank-shaped single-widget document is rebuilt from the patched body.
-            $this->publisher->write_elementor_document((int) $post->ID, (string) $changes['content_html']);
+            // A Sorank-shaped single-widget document is rebuilt from the patched body,
+            // or dropped in Theme Builder compatibility mode.
+            $this->publisher->sync_generated_document((int) $post->ID, (string) $changes['content_html']);
         }
 
         if (array_key_exists('featured_image', $changes)) {
@@ -529,7 +530,7 @@ class Sorank_Article_Editor
         if (!is_array($document)) {
             return ['managed' => true, 'simple_html' => null, 'widget_html' => null, 'document' => null];
         }
-        $simple_html = $this->simple_document_html($document);
+        $simple_html = $this->elementor_data->generated_document_html($document);
 
         return [
             'managed' => true,
@@ -537,44 +538,6 @@ class Sorank_Article_Editor
             'widget_html' => $simple_html === null ? $this->elementor_data->compose_widget_html($document) : null,
             'document' => $document,
         ];
-    }
-
-    /**
-     * @param array<mixed> $document
-     */
-    private function simple_document_html(array $document): ?string
-    {
-        $section = $this->single_child($document, 'section', ['structure']);
-        $column = $section !== null ? $this->single_child($section['elements'] ?? null, 'column', ['_column_size', '_inline_size']) : null;
-        $widget = $column !== null ? $this->single_child($column['elements'] ?? null, 'widget', ['editor']) : null;
-        if ($widget === null || ($widget['widgetType'] ?? '') !== 'text-editor' || !empty($widget['elements'])) {
-            return null;
-        }
-        $html = $widget['settings']['editor'] ?? null;
-
-        return is_string($html) ? $html : null;
-    }
-
-    /**
-     * @param mixed         $elements
-     * @param array<string> $allowed_settings
-     * @return array<string, mixed>|null
-     */
-    private function single_child($elements, string $type, array $allowed_settings): ?array
-    {
-        if (!is_array($elements) || count($elements) !== 1) {
-            return null;
-        }
-        $node = reset($elements);
-        if (!is_array($node) || ($node['elType'] ?? '') !== $type) {
-            return null;
-        }
-        $settings = $node['settings'] ?? [];
-        if (!is_array($settings) || array_diff(array_keys($settings), $allowed_settings) !== []) {
-            return null;
-        }
-
-        return $node;
     }
 
     private function invalid(string $message): \WP_Error

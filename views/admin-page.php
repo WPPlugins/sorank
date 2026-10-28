@@ -11,6 +11,7 @@
  *   string      $disconnect_url       Nonce-protected URL for the Disconnect form action.
  *   string      $settings_url         Nonce-protected URL for the Settings form action.
  *   bool        $theme_builder_compat Current value of the Theme Builder compat option.
+ *   bool        $single_post_template_detected Whether a Theme Builder "Single Post" template applies to posts.
  *   string      $plugin_version       Plugin version string.
  */
 
@@ -109,6 +110,11 @@ if (!defined('ABSPATH')) {
                     'sorank'
                 ); ?>
             </p>
+            <?php if ($single_post_template_detected) : ?>
+                <p style="margin-left: 24px; margin-top: 4px;">
+                    <strong><?php esc_html_e('Enabled automatically: an Elementor "Single Post" template was detected on this site.', 'sorank'); ?></strong>
+                </p>
+            <?php endif; ?>
 
             <?php submit_button(__('Save settings', 'sorank'), 'primary', 'submit', false); ?>
         </form>

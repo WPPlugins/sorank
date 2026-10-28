@@ -22,6 +22,13 @@ class Sorank_Publisher
     private ?Sorank_Publication_Registry $publication_registry;
     private Sorank_Seo_Meta $seo_meta;
 
+    /** Marker of the one-time repair of posts rendered from a Sorank-generated document. */
+    public const OPTION_LAYOUT_REPAIR = 'sorank_generated_layout_repair';
+    /** Posts the running repair already checked and kept (their layout was not generated). */
+    public const OPTION_LAYOUT_REPAIR_OFFSET = 'sorank_generated_layout_repair_offset';
+    private const LAYOUT_REPAIR_VERSION = '1';
+    private const LAYOUT_REPAIR_BATCH = 100;
+
     /** post_author of the posts and attachments a write creates; null keeps WordPress's default. */
     private ?int $author_id = null;
 
@@ -513,9 +520,11 @@ class Sorank_Publisher
      * Apply Sorank's Elementor compatibility to a post, identically for the
      * create and update paths.
      *
-     * Two modes, depending on the `sorank_theme_builder_compat` option:
+     * Two modes, depending on Sorank_Elementor_Data::theme_builder_compat()
+     * (admin option, or an Elementor Pro Theme Builder "Single Post" template
+     * detected on the site):
      *
-     * - OFF (default): write a valid Elementor document so Elementor takes over
+     * - OFF: write a valid Elementor document so Elementor takes over
      *   rendering with proper theme integration (images, typography). Writing
      *   empty `[]` with edit_mode=builder would trigger an empty render and break
      *   the article. Suitable for sites that use Elementor without a "Single
@@ -523,21 +532,23 @@ class Sorank_Publisher
      *   only thing styling the post.
      *
      * - ON (Theme Builder compat): keep the post as a plain WordPress post with
-     *   raw HTML in post_content, so Elementor Pro's Theme Builder "Single Post"
-     *   template applies via its display conditions and renders the content
-     *   through its post-content widget. Setting `_elementor_edit_mode = builder`
-     *   would put the post in Elementor's wp-post layout and silently bypass the
-     *   Theme Builder template.
+     *   raw HTML in post_content, so the site's single post layout (Theme
+     *   Builder template through its display conditions, or the theme) renders
+     *   it with its title, featured image and author. Setting
+     *   `_elementor_edit_mode = builder` would put the post in Elementor's
+     *   wp-post layout and silently bypass that layout. A document Sorank
+     *   generated earlier is removed so the post renders as plain post again,
+     *   and so is a forced layout (below), replaced by the plain post.
      *
      * In both cases we force `_wp_page_template = default` because Theme Builder
      * also bypasses posts whose page template is `elementor_canvas` or
      * `elementor_header_footer`.
      *
      * $force_document (update only) replaces a layout built in the Elementor
-     * editor (`_elementor_edit_mode = builder`) with the Sorank document,
-     * whatever the option and also while Elementor is inactive, so the previous
-     * layout never comes back. A plain post (not built in Elementor) is left to
-     * the option: forcing it would set the builder mode and silently bypass the
+     * editor (`_elementor_edit_mode = builder`) with the Sorank article, also
+     * while Elementor is inactive, so the previous layout never comes back.
+     * Outside the compatibility mode the article becomes a Sorank document. A plain post (not built in Elementor) is left to
+     * the mode: forcing it would set the builder mode and silently bypass the
      * site's Theme Builder template.
      */
     protected function apply_elementor_compat(int $post_id, string $content_html, bool $force_document = false): bool
@@ -548,15 +559,123 @@ class Sorank_Publisher
             return false;
         }
 
-        $theme_builder_compat = (bool) get_option('sorank_theme_builder_compat', false);
+        $theme_builder_compat = $this->elementor_data->theme_builder_compat();
 
-        if ($forced || !$theme_builder_compat) {
+        if ($theme_builder_compat && ($forced || $this->elementor_data->post_generated_html($post_id) !== null)) {
+            $this->remove_generated_document($post_id);
+        } elseif ($forced || !$theme_builder_compat) {
             $this->write_elementor_document($post_id, $content_html);
         }
 
         update_post_meta($post_id, '_wp_page_template', 'default');
 
         return true;
+    }
+
+    /**
+     * Body patch of a post rendered from a Sorank-generated document
+     * (Sorank_Article_Editor): rebuild the document from the patched HTML, or
+     * drop it in Theme Builder compatibility mode so the post renders as a
+     * plain post from its patched post_content.
+     */
+    public function sync_generated_document(int $post_id, string $content_html): void
+    {
+        if ($this->elementor_data->theme_builder_compat()) {
+            $this->remove_generated_document($post_id);
+            return;
+        }
+        $this->write_elementor_document($post_id, $content_html);
+    }
+
+    /**
+     * Once per site, when the Theme Builder compatibility mode applies: turn
+     * every Sorank article still rendered from a Sorank-generated document
+     * back into a plain post, so articles published before the mode applied
+     * get the site's single post layout too. Runs on admin requests, one batch
+     * per request, and again after the admin enables the option
+     * (Sorank_Admin_Page clears the marker).
+     */
+    public function maybe_repair_generated_documents(): void
+    {
+        if (get_option(self::OPTION_LAYOUT_REPAIR) === self::LAYOUT_REPAIR_VERSION) {
+            return;
+        }
+        if (!$this->elementor_data->is_active() || !$this->elementor_data->theme_builder_compat()) {
+            return;
+        }
+
+        $batch = $this->repair_generated_documents((int) get_option(self::OPTION_LAYOUT_REPAIR_OFFSET, 0));
+        if ($batch['done']) {
+            update_option(self::OPTION_LAYOUT_REPAIR, self::LAYOUT_REPAIR_VERSION);
+            delete_option(self::OPTION_LAYOUT_REPAIR_OFFSET);
+            return;
+        }
+        update_option(self::OPTION_LAYOUT_REPAIR_OFFSET, $batch['next_offset'], false);
+    }
+
+    /**
+     * Remove the Sorank-generated Elementor document of one batch of Sorank
+     * articles (`_sorank_source_article_id`) rendered from one. Posts not
+     * published by Sorank and layouts built in the Elementor editor are left
+     * untouched. The post keeps its post_content, which every Sorank write
+     * keeps in sync with the document. Repaired posts leave the builder query,
+     * so $offset counts only the posts checked and kept.
+     *
+     * @return array{repaired: int, next_offset: int, done: bool}
+     */
+    public function repair_generated_documents(int $offset = 0): array
+    {
+        $post_ids = array_map('intval', (array) get_posts([
+            'post_type' => 'post',
+            'post_status' => 'any',
+            'numberposts' => self::LAYOUT_REPAIR_BATCH,
+            'offset' => max(0, $offset),
+            'orderby' => 'ID',
+            'order' => 'ASC',
+            'fields' => 'ids',
+            'no_found_rows' => true,
+            // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- One-time repair, in batches.
+            'meta_query' => [
+                ['key' => '_elementor_edit_mode', 'value' => 'builder'],
+                ['key' => '_sorank_source_article_id', 'compare' => 'EXISTS'],
+            ],
+        ]));
+        if ($post_ids !== []) {
+            update_meta_cache('post', $post_ids);
+        }
+
+        $repaired = 0;
+        $kept = 0;
+        foreach ($post_ids as $post_id) {
+            if ($this->elementor_data->post_generated_html($post_id) === null) {
+                $kept++;
+                continue;
+            }
+            $this->remove_generated_document($post_id, false);
+            $repaired++;
+        }
+        if ($repaired > 0) {
+            $this->clear_elementor_files();
+        }
+
+        return [
+            'repaired' => $repaired,
+            'next_offset' => max(0, $offset) + $kept,
+            'done' => count($post_ids) < self::LAYOUT_REPAIR_BATCH,
+        ];
+    }
+
+    /**
+     * Turn a post rendered from a Sorank-generated document back into a plain
+     * post and purge its Elementor render caches.
+     */
+    private function remove_generated_document(int $post_id, bool $clear_files = true): void
+    {
+        delete_post_meta($post_id, '_elementor_edit_mode');
+        delete_post_meta($post_id, '_elementor_data');
+        delete_post_meta($post_id, '_elementor_version');
+        delete_post_meta($post_id, '_elementor_template_type');
+        $this->purge_elementor_cache($post_id, $clear_files);
     }
 
     /**
@@ -588,7 +707,7 @@ class Sorank_Publisher
         $this->purge_elementor_cache($post_id);
     }
 
-    private function purge_elementor_cache(int $post_id): void
+    private function purge_elementor_cache(int $post_id, bool $clear_files = true): void
     {
         // A retroactive edit rewrites _elementor_data, but Elementor keeps serving a
         // cached render (compiled CSS files + cached element markup) that shows the OLD
@@ -598,6 +717,13 @@ class Sorank_Publisher
         delete_post_meta($post_id, '_elementor_css');
         delete_post_meta($post_id, '_elementor_page_assets');
         delete_post_meta($post_id, '_elementor_element_cache');
+        if ($clear_files) {
+            $this->clear_elementor_files();
+        }
+    }
+
+    private function clear_elementor_files(): void
+    {
         if (class_exists('\\Elementor\\Plugin')) {
             $elementor = \Elementor\Plugin::instance();
             if (isset($elementor->files_manager) && method_exists($elementor->files_manager, 'clear_cache')) {
