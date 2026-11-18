@@ -44,10 +44,13 @@ class Sorank_REST_Controller
 
     private Sorank_Seo_Meta $seo_meta;
 
-    public function __construct(Sorank_Token_Store $token_store, Sorank_Publisher $publisher, ?Sorank_Article_Editor $editor = null, ?Sorank_Seo_Meta $seo_meta = null)
+    private ?Sorank_IndexNow $indexnow;
+
+    public function __construct(Sorank_Token_Store $token_store, Sorank_Publisher $publisher, ?Sorank_Article_Editor $editor = null, ?Sorank_Seo_Meta $seo_meta = null, ?Sorank_IndexNow $indexnow = null)
     {
         $this->token_store = $token_store;
         $this->publisher = $publisher;
+        $this->indexnow = $indexnow;
         $this->seo_meta = $seo_meta ?? new Sorank_Seo_Meta();
         $this->editor = $editor ?? new Sorank_Article_Editor($publisher, null, $this->seo_meta);
     }
@@ -181,6 +184,12 @@ class Sorank_REST_Controller
         $provided = trim((string) $m[1]);
         if (!$this->token_store->validate($provided)) {
             return new \WP_Error('sorank_unauthorized', 'Invalid or revoked token.', ['status' => 401]);
+        }
+
+        // Sorank sends this connection's IndexNow key on every call; only an
+        // authenticated request may set the key file the site serves.
+        if ($this->indexnow !== null) {
+            $this->indexnow->remember_key($request->get_header(Sorank_IndexNow::HEADER));
         }
 
         return true;

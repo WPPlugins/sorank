@@ -26,6 +26,7 @@ $sorank_options = array(
 	'sorank_theme_builder_compat',
 	'sorank_generated_layout_repair',
 	'sorank_generated_layout_repair_offset',
+	'sorank_indexnow_key',
 );
 
 foreach ( $sorank_options as $sorank_option_key ) {

@@ -2,9 +2,8 @@
 /**
  * Plugin Name:       Sorank
  * Description:       Official Sorank connector for WordPress. One-click pairing with your Sorank account, secure REST API for article publishing and category sync. Replaces Application Passwords.
- * Version:           2.4.1
+ * Version:           2.5.0
  * Requires at least: 5.6
- * Tested up to:      7.1
  * Requires PHP:      7.4
  * Author:            Sorank
  * Author URI:        https://www.sorank.com
@@ -19,7 +18,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'SORANK_VERSION', '2.4.1' );
+define( 'SORANK_VERSION', '2.5.0' );
 define( 'SORANK_FILE', __FILE__ );
 define( 'SORANK_DIR', plugin_dir_path( __FILE__ ) );
 define( 'SORANK_URL', plugin_dir_url( __FILE__ ) );
@@ -52,6 +51,7 @@ require_once SORANK_DIR . 'includes/class-sorank-publication-registry.php';
 require_once SORANK_DIR . 'includes/class-sorank-publisher.php';
 require_once SORANK_DIR . 'includes/class-sorank-seo-meta.php';
 require_once SORANK_DIR . 'includes/class-sorank-article-editor.php';
+require_once SORANK_DIR . 'includes/class-sorank-indexnow.php';
 require_once SORANK_DIR . 'includes/class-sorank-rest-controller.php';
 require_once SORANK_DIR . 'includes/class-sorank-admin-page.php';
 
@@ -101,9 +101,12 @@ function sorank_bootstrap() {
 	$publisher      = new Sorank_Publisher( $elementor_data, null, $seo_meta );
 	$editor         = new Sorank_Article_Editor( $publisher, $elementor_data, $seo_meta );
 
-	$rest  = new Sorank_REST_Controller( $token_store, $publisher, $editor, $seo_meta );
+	$indexnow = new Sorank_IndexNow();
+
+	$rest  = new Sorank_REST_Controller( $token_store, $publisher, $editor, $seo_meta, $indexnow );
 	$admin = new Sorank_Admin_Page( $token_store, $pairing, $elementor_data );
 
+	$indexnow->register_hooks();
 	$rest->register_hooks();
 	$admin->register_hooks();
 	$seo_meta->register_front_hooks();
@@ -255,3 +258,12 @@ function sorank_fix_elementor_body_classes( $classes ) {
 	return array_diff( $classes, $remove );
 }
 add_filter( 'body_class', 'sorank_fix_elementor_body_classes', 999 );
+
+/**
+ * Drop the stored rewrite rules on deactivation so the IndexNow key file rule
+ * disappears with the plugin; WordPress rebuilds them on the next request.
+ */
+function sorank_deactivate() {
+	delete_option( 'rewrite_rules' );
+}
+register_deactivation_hook( __FILE__, 'sorank_deactivate' );

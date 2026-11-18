@@ -4,7 +4,7 @@ Tags: seo, publishing, rest-api, yoast, rank-math
 Requires at least: 5.6
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 2.4.1
+Stable tag: 2.5.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -30,6 +30,7 @@ Connect in one click from your WordPress admin. No WordPress password, Applicati
 * **Publish status control** - Move connected articles between draft and published status from Sorank.
 * **Theme and builder compatibility** - Preserve rendering for Elementor, Elementor Pro Theme Builder, OceanWP, and standard WordPress themes.
 * **Secure one-click connection** - Pair your site without sharing your WordPress credentials or manually creating an API key.
+* **Faster indexing with IndexNow** - The plugin serves the IndexNow key file of your Sorank connection, so Sorank notifies Bing, Yandex, Seznam, Naver, Yep and Amazon each time it publishes an article.
 
 = How It Works =
 
@@ -117,6 +118,10 @@ Yes. The plugin includes Elementor compatibility: published posts render correct
 
 No. Outbound calls to Sorank only happen during pairing (initiated by you) and disconnect (initiated by you). Article publishing requests are inbound calls from Sorank to your site, not the other way around.
 
+= What is the /<key>.txt file served by the plugin? =
+
+It is the IndexNow key file of your Sorank connection. IndexNow (used by Bing, Yandex, Seznam, Naver, Yep and Amazon) checks that file before accepting the list of pages Sorank publishes on your site. Sorank sends the key with its authenticated requests; the plugin answers only that exact path, with the key alone. Key files created by other IndexNow plugins keep working.
+
 == Screenshots ==
 
 1. The Sorank admin page when the site is not yet connected.
@@ -141,6 +146,8 @@ When you click **Disconnect** in the WordPress admin, the plugin makes a best-ef
 
 The plugin does not send analytics, telemetry, error reports, or any other data to Sorank or to any third party. All other Sorank communications are inbound (Sorank calling your site's `/wp-json/sorank/v1/*` routes with a bearer token).
 
+When Sorank publishes an article on your site, Sorank's servers (not the plugin) submit its URL to IndexNow (https://www.indexnow.org), the protocol shared by Bing, Yandex, Seznam, Naver, Yep and Amazon. IndexNow then reads the key file the plugin serves at `/<key>.txt` to confirm the submission comes from your site.
+
 = Terms and privacy =
 
 Sorank Terms of Use: https://www.sorank.com/terms-of-use
@@ -158,6 +165,7 @@ The plugin stores the following on your WordPress site:
 * `sorank_connected_at`: the Unix timestamp of the pairing.
 * `sorank_paired_user_id`: the ID of the WordPress administrator who connected the site (for a single site connected before 2.3.0, the first administrator allowed to save unfiltered HTML who opens the WordPress admin); Sorank writes run with that user's capabilities. Removed on disconnect.
 * `sorank_theme_builder_compat`: the on/off value of the Elementor Theme Builder compatibility option.
+* `sorank_indexnow_key`: the IndexNow key of your Sorank connection, public by design since it is served at `/<key>.txt`.
 * `sorank_generated_layout_repair` and `sorank_generated_layout_repair_offset`: progress of the one-time conversion of articles published earlier as an Elementor layout back into standard posts.
 * Short-lived transients prefixed with `sorank_pairing_` containing the PKCE verifier during an in-progress pairing (auto-expire after 10 minutes).
 
@@ -166,6 +174,10 @@ All of these are removed when the plugin is uninstalled through the standard Wor
 The plugin does not set cookies and does not track site visitors.
 
 == Changelog ==
+
+= 2.5.0 =
+* Serve the IndexNow key file of your Sorank connection at `/<key>.txt`, so Sorank can notify Bing, Yandex, Seznam, Naver, Yep and Amazon through IndexNow each time it publishes an article on your site. Sorank sends the key on its authenticated requests; the plugin keeps the last valid one and answers that exact path with the key alone, in plain text.
+* Only that path is served: key files of other IndexNow plugins (Rank Math, Microsoft IndexNow) keep working, and every other request follows the normal WordPress flow. The key is removed when the plugin is uninstalled.
 
 = 2.4.1 =
 * Fix articles published by Sorank showing no title (H1), featured image or author on sites using an Elementor Pro Theme Builder "Single Post" template: the plugin now detects such a template and saves articles as standard WordPress posts so the template applies, without having to enable the Elementor Theme Builder compatibility option.
@@ -236,6 +248,9 @@ The plugin does not set cookies and does not track site visitors.
 * Publishing preserves Yoast SEO, Rank Math, Elementor and OceanWP compatibility.
 
 == Upgrade Notice ==
+
+= 2.5.0 =
+Lets Sorank notify Bing and the other IndexNow search engines of every article it publishes on your site, by serving your connection's IndexNow key file.
 
 = 2.4.1 =
 Restores the title, featured image and author of Sorank articles on sites using an Elementor Pro "Single Post" template, including articles already published.
