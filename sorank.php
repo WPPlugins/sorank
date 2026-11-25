@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       Sorank
  * Description:       Official Sorank connector for WordPress. One-click pairing with your Sorank account, secure REST API for article publishing and category sync. Replaces Application Passwords.
- * Version:           2.5.0
+ * Version:           2.6.0
  * Requires at least: 5.6
  * Requires PHP:      7.4
  * Author:            Sorank
@@ -18,7 +18,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'SORANK_VERSION', '2.5.0' );
+define( 'SORANK_VERSION', '2.6.0' );
 define( 'SORANK_FILE', __FILE__ );
 define( 'SORANK_DIR', plugin_dir_path( __FILE__ ) );
 define( 'SORANK_URL', plugin_dir_url( __FILE__ ) );
@@ -180,6 +180,20 @@ function sorank_constrain_table_wrappers() {
 	}
 }
 add_action( 'wp_enqueue_scripts', 'sorank_constrain_table_wrappers', 20 );
+
+/**
+ * Bound the article body images Sorank publishes as native image blocks, on
+ * the site and in the block editor: core/image has no attribute for it.
+ */
+function sorank_body_image_styles() {
+	wp_register_style( 'sorank-body-image', false, array(), SORANK_VERSION );
+	wp_enqueue_style( 'sorank-body-image' );
+	wp_add_inline_style(
+		'sorank-body-image',
+		'.wp-block-image.sorank-body-image img{display:block;width:auto;height:auto;max-width:100%;max-width:min(100%,800px);max-height:520px;margin:0 auto;object-fit:contain}'
+	);
+}
+add_action( 'enqueue_block_assets', 'sorank_body_image_styles' );
 
 /**
  * Ensure Elementor compatibility for posts created via the /wp/v2/ REST API

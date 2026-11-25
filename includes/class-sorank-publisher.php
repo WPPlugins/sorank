@@ -86,6 +86,7 @@ class Sorank_Publisher
     {
         $title = isset($params['title']) ? (string) $params['title'] : '';
         $content_html = isset($params['content_html']) ? (string) $params['content_html'] : '';
+        $content_blocks = isset($params['content_blocks']) ? (string) $params['content_blocks'] : '';
         $slug = isset($params['slug']) ? sanitize_title((string) $params['slug']) : '';
         $excerpt = isset($params['excerpt']) ? (string) $params['excerpt'] : '';
         $category_id = isset($params['category_id']) ? (int) $params['category_id'] : 0;
@@ -193,7 +194,7 @@ class Sorank_Publisher
             $placeholder = [
                 'post_type' => 'post',
                 'post_title' => wp_strip_all_tags($title),
-                'post_content' => $content_html,
+                'post_content' => $this->post_body($content_html, $content_blocks),
                 'post_excerpt' => wp_strip_all_tags($excerpt),
                 'post_status' => 'draft',
                 'post_name' => $slug,
@@ -246,6 +247,7 @@ class Sorank_Publisher
             $wp_url = wp_get_attachment_url($attachment_id);
             if (is_string($wp_url) && $wp_url !== '') {
                 $content_html = str_replace((string) $image['supabase_url'], $wp_url, $content_html);
+                $content_blocks = str_replace((string) $image['supabase_url'], $wp_url, $content_blocks);
             }
         }
 
@@ -253,7 +255,7 @@ class Sorank_Publisher
         $postarr = [
             'post_type' => 'post',
             'post_title' => wp_strip_all_tags($title),
-            'post_content' => $content_html,
+            'post_content' => $this->post_body($content_html, $content_blocks),
             'post_excerpt' => wp_strip_all_tags($excerpt),
             'post_status' => $article_id !== '' ? $reserved_status : $status,
             'post_name' => $slug,
@@ -381,6 +383,7 @@ class Sorank_Publisher
 
         $title = isset($params['title']) ? (string) $params['title'] : '';
         $content_html = isset($params['content_html']) ? (string) $params['content_html'] : '';
+        $content_blocks = isset($params['content_blocks']) ? (string) $params['content_blocks'] : '';
         $slug = isset($params['slug']) ? sanitize_title((string) $params['slug']) : '';
         $excerpt = isset($params['excerpt']) ? (string) $params['excerpt'] : '';
         $category_id = isset($params['category_id']) ? (int) $params['category_id'] : 0;
@@ -432,6 +435,7 @@ class Sorank_Publisher
             $wp_url = wp_get_attachment_url($attachment_id);
             if (is_string($wp_url) && $wp_url !== '') {
                 $content_html = str_replace((string) $image['supabase_url'], $wp_url, $content_html);
+                $content_blocks = str_replace((string) $image['supabase_url'], $wp_url, $content_blocks);
             }
         }
 
@@ -439,7 +443,7 @@ class Sorank_Publisher
         $postarr = [
             'ID' => $post_id,
             'post_title' => wp_strip_all_tags($title),
-            'post_content' => $content_html,
+            'post_content' => $this->post_body($content_html, $content_blocks),
             'post_excerpt' => wp_strip_all_tags($excerpt),
             'post_status' => $status,
         ];
@@ -514,6 +518,35 @@ class Sorank_Publisher
     protected function resolve_status(string $status): string
     {
         return $status === 'draft' ? 'draft' : 'publish';
+    }
+
+    /**
+     * Body stored in post_content (plugin 2.6.0): the Gutenberg blocks when the
+     * block editor edits posts, so the article opens as editable blocks rather
+     * than one Classic block. The plain HTML is kept for the classic editor and
+     * for posts Elementor renders from Sorank's generated document.
+     */
+    protected function post_body(string $content_html, string $content_blocks): string
+    {
+        if ($content_blocks === '' || strpos($content_blocks, '<!-- wp:') !== 0) {
+            return $content_html;
+        }
+        if ($this->elementor_data->is_active() && !$this->elementor_data->theme_builder_compat()) {
+            return $content_html;
+        }
+        if (!function_exists('use_block_editor_for_post_type') && defined('ABSPATH')) {
+            $post_functions = ABSPATH . 'wp-admin/includes/post.php';
+            if (is_readable($post_functions)) {
+                require_once $post_functions;
+            }
+        }
+        if (!function_exists('use_block_editor_for_post_type') || !use_block_editor_for_post_type('post')) {
+            return $content_html;
+        }
+
+        // WordPress unslashes what it saves: the escapes of the block comments
+        // must survive it.
+        return wp_slash($content_blocks);
     }
 
     /**

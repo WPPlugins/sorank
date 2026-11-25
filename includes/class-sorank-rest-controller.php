@@ -36,6 +36,7 @@ class Sorank_REST_Controller
         'articles.json_ld',
         'articles.elementor_patch',
         'articles.force_elementor_document',
+        'articles.content_blocks',
     ];
 
     private Sorank_Publisher $publisher;
