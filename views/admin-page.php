@@ -7,7 +7,7 @@
  *   array|null  $info                 ['email', 'site_url', 'connected_at'] when connected.
  *   string|null $notice               Flash message to render above the card.
  *   string      $notice_kind          'success' | 'error' | 'warning'.
- *   string      $connect_url          Nonce-protected URL for the Connect form action.
+ *   string      $connect_url          Nonce-protected URL of the Connect link.
  *   string      $disconnect_url       Nonce-protected URL for the Disconnect form action.
  *   string      $settings_url         Nonce-protected URL for the Settings form action.
  *   bool        $theme_builder_compat Current value of the Theme Builder compat option.
@@ -71,11 +71,11 @@ if (!defined('ABSPATH')) {
                 ); ?>
             </p>
 
-            <form method="post" action="<?php echo esc_url($connect_url); ?>">
-                <input type="hidden" name="sorank_action" value="connect" />
-                <?php wp_nonce_field(Sorank_Admin_Page::NONCE_CONNECT); ?>
-                <?php submit_button(__('Connect to Sorank', 'sorank'), 'primary', 'submit', false); ?>
-            </form>
+            <p>
+                <a class="button button-primary" href="<?php echo esc_url($connect_url); ?>">
+                    <?php esc_html_e('Connect to Sorank', 'sorank'); ?>
+                </a>
+            </p>
         <?php endif; ?>
 
         <p style="margin-top: 24px; color: #6c6c6c; font-size: 12px;">

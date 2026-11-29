@@ -73,14 +73,21 @@ class Sorank_Admin_Page
             return;
         }
 
-        $action = isset($_POST['sorank_action']) ? sanitize_key((string) wp_unslash($_POST['sorank_action'])) : '';
-        if ($action === '') {
+        // Connect is a nonce-protected link, not a form: a Content Security
+        // Policy form-action directive also applies to the redirect that
+        // follows a form submission, so Chrome, Edge and Safari cancel the
+        // redirect to Sorank on sites that only allow their own origin
+        // (form-action 'self'). A link navigation is not subject to it.
+        $page = isset($_GET['page']) ? sanitize_key((string) wp_unslash($_GET['page'])) : '';
+        $link_action = isset($_GET['sorank_action']) ? sanitize_key((string) wp_unslash($_GET['sorank_action'])) : '';
+        if ($page === self::PAGE_SLUG && $link_action === 'connect') {
+            check_admin_referer(self::NONCE_CONNECT);
+            $this->start_pairing();
             return;
         }
 
-        if ($action === 'connect') {
-            check_admin_referer(self::NONCE_CONNECT);
-            $this->start_pairing();
+        $action = isset($_POST['sorank_action']) ? sanitize_key((string) wp_unslash($_POST['sorank_action'])) : '';
+        if ($action === '') {
             return;
         }
 
@@ -214,7 +221,7 @@ class Sorank_Admin_Page
         // phpcs:enable WordPress.Security.NonceVerification.Recommended
 
         $connect_url = wp_nonce_url(
-            admin_url('admin.php?page=' . self::PAGE_SLUG),
+            admin_url('admin.php?page=' . self::PAGE_SLUG . '&sorank_action=connect'),
             self::NONCE_CONNECT
         );
         $disconnect_url = wp_nonce_url(
