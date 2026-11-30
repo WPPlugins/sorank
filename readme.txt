@@ -4,7 +4,7 @@ Tags: seo, publishing, rest-api, yoast, rank-math
 Requires at least: 5.6
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 2.6.1
+Stable tag: 2.6.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -192,6 +192,11 @@ The plugin does not set cookies and does not track site visitors.
 
 == Changelog ==
 
+= 2.6.2 =
+* Polylang support: articles published by Sorank are now filed under the language of the article instead of the site's default language, before their category is saved. Polylang no longer creates a copy of the category in the default language.
+* The category list sent to Sorank includes the language of each category, so Sorank only offers an article the categories of its own language.
+* An updated article keeps its language when it is already linked to translations. Sites without Polylang are unchanged.
+
 = 2.6.1 =
 * Fix the **Connect to Sorank** button doing nothing on sites whose Content Security Policy only allows form submissions to the site itself (`form-action 'self'`, often set in `.htaccess` or by a security headers plugin). Chrome, Edge and Safari applied that rule to the redirect to Sorank. The button is now a link, so it opens Sorank without any change to your security headers.
 
@@ -273,6 +278,9 @@ The plugin does not set cookies and does not track site visitors.
 * Publishing preserves Yoast SEO, Rank Math, Elementor and OceanWP compatibility.
 
 == Upgrade Notice ==
+
+= 2.6.2 =
+On Polylang sites, articles are published in their own language instead of the site's default language.
 
 = 2.6.1 =
 Fixes the Connect to Sorank button doing nothing on sites with a `form-action 'self'` Content Security Policy.

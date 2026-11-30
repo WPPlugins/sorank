@@ -21,6 +21,7 @@ class Sorank_Publisher
     private Sorank_Elementor_Data $elementor_data;
     private ?Sorank_Publication_Registry $publication_registry;
     private Sorank_Seo_Meta $seo_meta;
+    private Sorank_Polylang $polylang;
 
     /** Marker of the one-time repair of posts rendered from a Sorank-generated document. */
     public const OPTION_LAYOUT_REPAIR = 'sorank_generated_layout_repair';
@@ -32,11 +33,12 @@ class Sorank_Publisher
     /** post_author of the posts and attachments a write creates; null keeps WordPress's default. */
     private ?int $author_id = null;
 
-    public function __construct(?Sorank_Elementor_Data $elementor_data = null, ?Sorank_Publication_Registry $publication_registry = null, ?Sorank_Seo_Meta $seo_meta = null)
+    public function __construct(?Sorank_Elementor_Data $elementor_data = null, ?Sorank_Publication_Registry $publication_registry = null, ?Sorank_Seo_Meta $seo_meta = null, ?Sorank_Polylang $polylang = null)
     {
         $this->elementor_data = $elementor_data ?? new Sorank_Elementor_Data();
         $this->publication_registry = $publication_registry;
         $this->seo_meta = $seo_meta ?? new Sorank_Seo_Meta();
+        $this->polylang = $polylang ?? new Sorank_Polylang();
     }
 
     /**
@@ -95,6 +97,9 @@ class Sorank_Publisher
         $inline_images = isset($params['inline_images']) && is_array($params['inline_images']) ? $params['inline_images'] : [];
         $status = $this->resolve_status(isset($params['status']) ? (string) $params['status'] : 'publish');
         $article_id = isset($params['article_id']) ? strtolower(trim((string) $params['article_id'])) : '';
+        // Article language (BCP 47, plugin 2.6.2). With Polylang it files the
+        // post under that language instead of the site's default one.
+        $language = $this->polylang->resolve_language(isset($params['language']) ? (string) $params['language'] : '') ?? '';
 
         if ($title === '' || $content_html === '' || $slug === '') {
             return new \WP_Error(
@@ -111,6 +116,9 @@ class Sorank_Publisher
                 ['status' => 400]
             );
         }
+        // An article language missing on the site leaves the post in the
+        // default language: its category must be in that language too.
+        $category_id = $this->polylang->category_for_language($category_id, $language !== '' ? $language : $this->polylang->default_language());
 
         if ($article_id !== '' && !preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/', $article_id)) {
             return new \WP_Error('sorank_invalid_article_id', 'Article ID must be a UUID.', ['status' => 400]);
@@ -251,6 +259,13 @@ class Sorank_Publisher
             }
         }
 
+        // The reserved draft took Polylang's default language when it was
+        // inserted: file it under the article language before the final save
+        // writes its category, so Polylang keeps that category as sent.
+        if ($post_id > 0) {
+            $this->polylang->set_post_language((int) $post_id, $language);
+        }
+
         // 3. Finish the reserved draft, or use the legacy single-insert path.
         $postarr = [
             'post_type' => 'post',
@@ -277,6 +292,7 @@ class Sorank_Publisher
         } else {
             $saved = wp_insert_post($this->with_post_author($postarr), true);
             $post_id = is_wp_error($saved) ? 0 : (int) $saved;
+            $this->polylang->set_post_language((int) $post_id, $language);
         }
 
         if (is_wp_error($saved) || !$saved) {
@@ -399,6 +415,7 @@ class Sorank_Publisher
             return new \WP_Error('sorank_invalid_payload', 'force_elementor_document must be a boolean.', ['status' => 400]);
         }
         $force_elementor_document = ($params['force_elementor_document'] ?? false) === true;
+        $language = $this->polylang->resolve_language(isset($params['language']) ? (string) $params['language'] : '') ?? '';
 
         if ($category_id > 0 && !term_exists($category_id, 'category')) {
             return new \WP_Error('sorank_category_not_found', 'The requested category does not exist on this site.', ['status' => 400]);
@@ -439,7 +456,10 @@ class Sorank_Publisher
             }
         }
 
-        // 3. Update the post in place.
+        // 3. Update the post in place, in the article language unless the post
+        // already belongs to a translation group, with the category of its language.
+        $this->polylang->set_post_language($post_id, $language, true);
+        $category_id = $this->polylang->category_for_language($category_id, $this->polylang->post_language($post_id));
         $postarr = [
             'ID' => $post_id,
             'post_title' => wp_strip_all_tags($title),

@@ -47,8 +47,11 @@ class Sorank_REST_Controller
 
     private ?Sorank_IndexNow $indexnow;
 
-    public function __construct(Sorank_Token_Store $token_store, Sorank_Publisher $publisher, ?Sorank_Article_Editor $editor = null, ?Sorank_Seo_Meta $seo_meta = null, ?Sorank_IndexNow $indexnow = null)
+    private Sorank_Polylang $polylang;
+
+    public function __construct(Sorank_Token_Store $token_store, Sorank_Publisher $publisher, ?Sorank_Article_Editor $editor = null, ?Sorank_Seo_Meta $seo_meta = null, ?Sorank_IndexNow $indexnow = null, ?Sorank_Polylang $polylang = null)
     {
+        $this->polylang = $polylang ?? new Sorank_Polylang();
         $this->token_store = $token_store;
         $this->publisher = $publisher;
         $this->indexnow = $indexnow;
@@ -216,20 +219,27 @@ class Sorank_REST_Controller
 
     public function handle_categories(\WP_REST_Request $request): \WP_REST_Response
     {
-        $categories = get_categories([
+        $categories = get_categories($this->polylang->all_languages_args([
             'hide_empty' => false,
             'orderby' => 'name',
             'order' => 'ASC',
-        ]);
+        ]));
 
         $items = [];
         foreach ($categories as $cat) {
-            $items[] = [
+            $item = [
                 'id' => (int) $cat->term_id,
                 'name' => (string) $cat->name,
                 'slug' => (string) $cat->slug,
                 'parent' => (int) $cat->parent,
             ];
+            // Multilingual site (Polylang, plugin 2.6.2): the category language,
+            // so Sorank only offers an article the categories of its language.
+            $language = $this->polylang->term_language((int) $cat->term_id);
+            if ($language !== '') {
+                $item['language'] = $language;
+            }
+            $items[] = $item;
         }
 
         return $this->respond($items, 200);
