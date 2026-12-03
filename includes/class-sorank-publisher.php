@@ -30,6 +30,9 @@ class Sorank_Publisher
     private const LAYOUT_REPAIR_VERSION = '1';
     private const LAYOUT_REPAIR_BATCH = 100;
 
+    /** Address an attachment was imported from, so a later update reuses it. */
+    public const META_SOURCE_URL = '_sorank_source_url';
+
     /** post_author of the posts and attachments a write creates; null keeps WordPress's default. */
     private ?int $author_id = null;
 
@@ -232,7 +235,8 @@ class Sorank_Publisher
             $featured_id = $this->sideload_image(
                 (string) $featured['supabase_url'],
                 (string) ($featured['alt'] ?? ''),
-                (string) ($featured['caption'] ?? '')
+                (string) ($featured['caption'] ?? ''),
+                $post_id
             );
             if (is_wp_error($featured_id)) {
                 return $featured_id;
@@ -247,7 +251,8 @@ class Sorank_Publisher
             $attachment_id = $this->sideload_image(
                 (string) $image['supabase_url'],
                 (string) ($image['alt'] ?? ''),
-                (string) ($image['caption'] ?? '')
+                (string) ($image['caption'] ?? ''),
+                $post_id
             );
             if (is_wp_error($attachment_id)) {
                 return $attachment_id;
@@ -429,7 +434,8 @@ class Sorank_Publisher
             $featured_id = $this->sideload_image(
                 (string) $featured['supabase_url'],
                 (string) ($featured['alt'] ?? ''),
-                (string) ($featured['caption'] ?? '')
+                (string) ($featured['caption'] ?? ''),
+                $post_id
             );
             if (is_wp_error($featured_id)) {
                 return $featured_id;
@@ -444,7 +450,8 @@ class Sorank_Publisher
             $attachment_id = $this->sideload_image(
                 (string) $image['supabase_url'],
                 (string) ($image['alt'] ?? ''),
-                (string) ($image['caption'] ?? '')
+                (string) ($image['caption'] ?? ''),
+                $post_id
             );
             if (is_wp_error($attachment_id)) {
                 return $attachment_id;
@@ -786,12 +793,28 @@ class Sorank_Publisher
     }
 
     /**
-     * Download a remote image and register it in the Media Library.
+     * Download a remote image and register it in the Media Library, attached
+     * to $post_id when the image belongs to a post.
+     *
+     * Every live update sends all the images of the article again: an image
+     * this post already imported from the same address is reused rather than
+     * copied into the Media Library on each update. Reuse never crosses posts,
+     * so the alt text of one article never overwrites another's.
      *
      * @return int|\WP_Error Attachment ID on success.
      */
-    public function sideload_image(string $url, string $alt = '', string $caption = '')
+    public function sideload_image(string $url, string $alt = '', string $caption = '', int $post_id = 0)
     {
+        $existing_id = $post_id > 0 ? $this->find_imported_image($url, $post_id) : null;
+        if ($existing_id !== null) {
+            if ($alt !== '') {
+                update_post_meta($existing_id, '_wp_attachment_image_alt', wp_slash($alt));
+            } else {
+                delete_post_meta($existing_id, '_wp_attachment_image_alt');
+            }
+            return $existing_id;
+        }
+
         $tmp = download_url($url, 60);
         if (is_wp_error($tmp)) {
             return new \WP_Error(
@@ -816,7 +839,7 @@ class Sorank_Publisher
             $post_data['post_excerpt'] = $caption;
         }
 
-        $attachment_id = media_handle_sideload($file_array, 0, null, $this->with_post_author($post_data));
+        $attachment_id = media_handle_sideload($file_array, max(0, $post_id), null, $this->with_post_author($post_data));
 
         if (is_wp_error($attachment_id)) {
             if (file_exists((string) $tmp)) {
@@ -829,11 +852,39 @@ class Sorank_Publisher
             );
         }
 
+        update_post_meta((int) $attachment_id, self::META_SOURCE_URL, $url);
         if ($alt !== '') {
-            update_post_meta((int) $attachment_id, '_wp_attachment_image_alt', $alt);
+            update_post_meta((int) $attachment_id, '_wp_attachment_image_alt', wp_slash($alt));
         }
 
         return (int) $attachment_id;
+    }
+
+    /**
+     * Returns the attachment $post_id already imported from $url, or null.
+     * Images imported before the source address was recorded (plugin < 2.6.3),
+     * or removed from the Media Library since, are imported once more.
+     */
+    private function find_imported_image(string $url, int $post_id): ?int
+    {
+        $ids = get_posts($this->polylang->all_languages_args([
+            'post_type' => 'attachment',
+            'post_status' => 'inherit',
+            'post_parent' => $post_id,
+            // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- One lookup per image of a Sorank publication.
+            'meta_query' => [['key' => self::META_SOURCE_URL, 'value' => $url]],
+            'fields' => 'ids',
+            'posts_per_page' => 1,
+            'orderby' => 'ID',
+            'order' => 'DESC',
+            'no_found_rows' => true,
+        ]));
+        if (!is_array($ids) || $ids === []) {
+            return null;
+        }
+        $id = (int) reset($ids);
+        $attachment_url = $id > 0 ? wp_get_attachment_url($id) : false;
+        return is_string($attachment_url) && $attachment_url !== '' ? $id : null;
     }
 
     /**

@@ -4,7 +4,7 @@ Tags: seo, publishing, rest-api, yoast, rank-math
 Requires at least: 5.6
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 2.6.2
+Stable tag: 2.6.3
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -192,6 +192,10 @@ The plugin does not set cookies and does not track site visitors.
 
 == Changelog ==
 
+= 2.6.3 =
+* Fix duplicate images in the Media Library: when Sorank updates an article it already published, the plugin reuses the images it imported earlier for that article instead of adding a new copy on every update. New images are attached to their article, and each article keeps its own images, so updating one article never changes the alt text of another.
+* Images imported by an earlier version, or deleted from the Media Library, are imported once more on the next update, then reused. The plugin records the source address of each image it imports in the attachment's `_sorank_source_url` field.
+
 = 2.6.2 =
 * Polylang support: articles published by Sorank are now filed under the language of the article instead of the site's default language, before their category is saved. Polylang no longer creates a copy of the category in the default language.
 * The category list sent to Sorank includes the language of each category, so Sorank only offers an article the categories of its own language.
@@ -278,6 +282,9 @@ The plugin does not set cookies and does not track site visitors.
 * Publishing preserves Yoast SEO, Rank Math, Elementor and OceanWP compatibility.
 
 == Upgrade Notice ==
+
+= 2.6.3 =
+Updating an article from Sorank no longer adds a copy of each of its images to the Media Library.
 
 = 2.6.2 =
 On Polylang sites, articles are published in their own language instead of the site's default language.

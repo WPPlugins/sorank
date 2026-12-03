@@ -125,7 +125,7 @@ class Sorank_Article_Editor
         }
         if ($touches_body) {
             foreach ($changes['inline_images'] ?? [] as $image) {
-                $attachment_id = $this->publisher->sideload_image($image['supabase_url'], $image['alt']);
+                $attachment_id = $this->publisher->sideload_image($image['supabase_url'], $image['alt'], '', $post_id);
                 if (is_wp_error($attachment_id)) {
                     return $attachment_id;
                 }
@@ -148,7 +148,7 @@ class Sorank_Article_Editor
             }
         }
         if (array_key_exists('featured_image', $changes) && $changes['featured_image'] !== null) {
-            $featured_attachment = $this->resolve_featured_attachment($changes['featured_image']);
+            $featured_attachment = $this->resolve_featured_attachment($changes['featured_image'], $post_id);
             if (is_wp_error($featured_attachment)) {
                 return $featured_attachment;
             }
@@ -418,7 +418,7 @@ class Sorank_Article_Editor
      * @param array<string, mixed> $featured
      * @return int|\WP_Error Attachment id, or 0 when only the alt text changes.
      */
-    private function resolve_featured_attachment(array $featured)
+    private function resolve_featured_attachment(array $featured, int $post_id)
     {
         if (isset($featured['attachment_id'])) {
             $attachment = get_post((int) $featured['attachment_id']);
@@ -434,7 +434,7 @@ class Sorank_Article_Editor
                 return $local;
             }
 
-            return $this->publisher->sideload_image((string) $featured['url'], (string) ($featured['alt'] ?? ''));
+            return $this->publisher->sideload_image((string) $featured['url'], (string) ($featured['alt'] ?? ''), '', $post_id);
         }
 
         return 0;
