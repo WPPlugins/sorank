@@ -234,6 +234,12 @@ class Sorank_Article_Editor
             return new \WP_Error('sorank_update_failed', 'WordPress could not save the article.', ['status' => 500]);
         }
 
+        $used_images = array_column($uploaded_inline, 'attachment_id');
+        if (is_int($featured_attachment) && $featured_attachment > 0) {
+            $used_images[] = $featured_attachment;
+        }
+        $this->publisher->remove_unused_image_copies($used_images);
+
         $fresh = $this->load_post((int) $post->ID);
         $result = is_wp_error($fresh) ? $current : $this->describe($fresh);
         $result['updated_fields'] = $updated_fields;

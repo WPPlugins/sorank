@@ -478,6 +478,7 @@ class Sorank_REST_Controller
      */
     private function as_pairing_user(callable $write)
     {
+        Sorank_Fatal_Error_Report::watch();
         $previous_user = get_current_user_id();
         $paired_user = $this->token_store->get_paired_user_id();
         if ($paired_user > 0 && get_userdata($paired_user) instanceof \WP_User) {

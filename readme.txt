@@ -4,7 +4,7 @@ Tags: seo, publishing, rest-api, yoast, rank-math
 Requires at least: 5.6
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 2.6.3
+Stable tag: 2.6.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -184,6 +184,7 @@ The plugin stores the following on your WordPress site:
 * `sorank_theme_builder_compat`: the on/off value of the Elementor Theme Builder compatibility option.
 * `sorank_indexnow_key`: the IndexNow key of your Sorank connection, public by design since it is served at `/<key>.txt`.
 * `sorank_generated_layout_repair` and `sorank_generated_layout_repair_offset`: progress of the one-time conversion of articles published earlier as an Elementor layout back into standard posts.
+* `sorank_media_cleanup` and `sorank_media_cleanup_cursor`: progress of the one-time removal of the unused copies of article images. Images Sorank uploads also carry the address they were imported from (`_sorank_source_url`), so a retry or an update of the same post reuses them, and the last time Sorank reused them (`_sorank_image_used_at`), so the cleanup leaves them alone; `_sorank_image_deleting` marks an image the cleanup is removing.
 * Short-lived transients prefixed with `sorank_pairing_` containing the PKCE verifier during an in-progress pairing (auto-expire after 10 minutes).
 
 All of these are removed when the plugin is uninstalled through the standard WordPress uninstall flow.
@@ -191,6 +192,12 @@ All of these are removed when the plugin is uninstalled through the standard Wor
 The plugin does not set cookies and does not track site visitors.
 
 == Changelog ==
+
+= 2.6.4 =
+* Fix publications failing with WordPress's "There has been a critical error on this website" on hosts with a short PHP time limit (often 30 seconds): generating the thumbnails of several large images could outlast it. Each image and the final save of the article now get their own time budget.
+* A retry after a failed publication reuses the images the failed attempt already imported, even when it stopped while WordPress was generating their thumbnails: the missing sizes are generated, the image is not uploaded again.
+* Remove the unused copies of article images that failed attempts or updates left in the Media Library. Only exact copies of an image Sorank uploaded are removed (images the plugin recorded, or named the way Sorank names its images), and only when nothing on your site uses them: no post, page, excerpt, comment, category description, page builder element, gallery, featured image, logo, metadata or setting names their file or their ID, no plugin table (sliders, galleries, custom fields) references them, and no plugin recorded data on them. Images you uploaded yourself are never touched, and an image is kept whenever a check cannot complete. The cleanup runs in the background (WP-Cron), an hour after each publication or edit, and once over the articles earlier versions published, in small batches.
+* When a PHP fatal error still interrupts a Sorank publication, the error returned to Sorank only names its kind (time limit, memory) and the plugin or theme involved, which helps Sorank support find the cause. The error text and file paths are no longer sent, even with WP_DEBUG_DISPLAY on.
 
 = 2.6.3 =
 * Fix duplicate images in the Media Library: when Sorank updates an article it already published, the plugin reuses the images it imported earlier for that article instead of adding a new copy on every update. New images are attached to their article, and each article keeps its own images, so updating one article never changes the alt text of another.
@@ -282,6 +289,9 @@ The plugin does not set cookies and does not track site visitors.
 * Publishing preserves Yoast SEO, Rank Math, Elementor and OceanWP compatibility.
 
 == Upgrade Notice ==
+
+= 2.6.4 =
+Fixes publications failing with a "critical error" on hosts with a short PHP time limit, and removes the duplicate article images earlier versions left in the Media Library.
 
 = 2.6.3 =
 Updating an article from Sorank no longer adds a copy of each of its images to the Media Library.

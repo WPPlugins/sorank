@@ -8,6 +8,14 @@
  * them to the Media Library with media_handle_sideload, rewrites the HTML,
  * then saves the post and its SEO fields (Sorank_Seo_Meta). Source-keyed
  * requests reserve a draft before image I/O.
+ *
+ * Generating the thumbnails of several large images can outlast a host's PHP
+ * time limit (often 30 seconds), which WordPress reports as a "critical
+ * error": each heavy step extends it (plugin 2.6.3). Images keep their source
+ * article and content hash, so a retry or an update reuses the copy already
+ * in the Media Library instead of uploading it again, and the unused copies
+ * earlier attempts left behind are removed in the background
+ * (Sorank_Media_Cleanup).
  */
 
 declare(strict_types=1);
@@ -22,6 +30,10 @@ class Sorank_Publisher
     private ?Sorank_Publication_Registry $publication_registry;
     private Sorank_Seo_Meta $seo_meta;
     private Sorank_Polylang $polylang;
+    private Sorank_Media_Cleanup $media_cleanup;
+
+    /** Seconds of PHP execution time granted to each heavy step of a write. */
+    public const STEP_TIME_LIMIT = 120;
 
     /** Marker of the one-time repair of posts rendered from a Sorank-generated document. */
     public const OPTION_LAYOUT_REPAIR = 'sorank_generated_layout_repair';
@@ -30,18 +42,23 @@ class Sorank_Publisher
     private const LAYOUT_REPAIR_VERSION = '1';
     private const LAYOUT_REPAIR_BATCH = 100;
 
-    /** Address an attachment was imported from, so a later update reuses it. */
+    /**
+     * Address an attachment was imported from, so a later write of the same
+     * post (an update, a retry after a failed attempt) reuses it. Recorded
+     * before the thumbnails are generated since 2.6.4.
+     */
     public const META_SOURCE_URL = '_sorank_source_url';
 
     /** post_author of the posts and attachments a write creates; null keeps WordPress's default. */
     private ?int $author_id = null;
 
-    public function __construct(?Sorank_Elementor_Data $elementor_data = null, ?Sorank_Publication_Registry $publication_registry = null, ?Sorank_Seo_Meta $seo_meta = null, ?Sorank_Polylang $polylang = null)
+    public function __construct(?Sorank_Elementor_Data $elementor_data = null, ?Sorank_Publication_Registry $publication_registry = null, ?Sorank_Seo_Meta $seo_meta = null, ?Sorank_Polylang $polylang = null, ?Sorank_Media_Cleanup $media_cleanup = null)
     {
         $this->elementor_data = $elementor_data ?? new Sorank_Elementor_Data();
         $this->publication_registry = $publication_registry;
         $this->seo_meta = $seo_meta ?? new Sorank_Seo_Meta();
         $this->polylang = $polylang ?? new Sorank_Polylang();
+        $this->media_cleanup = $media_cleanup ?? new Sorank_Media_Cleanup();
     }
 
     /**
@@ -231,6 +248,7 @@ class Sorank_Publisher
 
         // 1. Featured image (optional).
         $featured_id = null;
+        $used_images = [];
         if ($featured !== null && !empty($featured['supabase_url'])) {
             $featured_id = $this->sideload_image(
                 (string) $featured['supabase_url'],
@@ -241,6 +259,7 @@ class Sorank_Publisher
             if (is_wp_error($featured_id)) {
                 return $featured_id;
             }
+            $used_images[] = (int) $featured_id;
         }
 
         // 2. Inline images (optional).
@@ -257,6 +276,7 @@ class Sorank_Publisher
             if (is_wp_error($attachment_id)) {
                 return $attachment_id;
             }
+            $used_images[] = (int) $attachment_id;
             $wp_url = wp_get_attachment_url($attachment_id);
             if (is_string($wp_url) && $wp_url !== '') {
                 $content_html = str_replace((string) $image['supabase_url'], $wp_url, $content_html);
@@ -272,6 +292,9 @@ class Sorank_Publisher
         }
 
         // 3. Finish the reserved draft, or use the legacy single-insert path.
+        // Saving runs the hooks of the site's other plugins (SEO, cache):
+        // give them a full step after the image processing.
+        $this->extend_time_limit();
         $postarr = [
             'post_type' => 'post',
             'post_title' => wp_strip_all_tags($title),
@@ -344,6 +367,7 @@ class Sorank_Publisher
             }
             $claim_token = null;
         }
+        $this->remove_unused_image_copies($used_images);
 
         return [
             'post_id' => (int) $post_id,
@@ -421,6 +445,11 @@ class Sorank_Publisher
         }
         $force_elementor_document = ($params['force_elementor_document'] ?? false) === true;
         $language = $this->polylang->resolve_language(isset($params['language']) ? (string) $params['language'] : '') ?? '';
+        $article_id = isset($params['article_id']) ? strtolower(trim((string) $params['article_id'])) : '';
+        if (!preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/', $article_id)) {
+            // Images are only reused within one identified article.
+            $article_id = '';
+        }
 
         if ($category_id > 0 && !term_exists($category_id, 'category')) {
             return new \WP_Error('sorank_category_not_found', 'The requested category does not exist on this site.', ['status' => 400]);
@@ -428,8 +457,9 @@ class Sorank_Publisher
 
         $this->require_media_includes();
 
-        // 1. Featured image (optional) — re-sideload the current cover.
+        // 1. Featured image (optional): the current cover, reused when unchanged.
         $featured_id = null;
+        $used_images = [];
         if ($featured !== null && !empty($featured['supabase_url'])) {
             $featured_id = $this->sideload_image(
                 (string) $featured['supabase_url'],
@@ -440,9 +470,10 @@ class Sorank_Publisher
             if (is_wp_error($featured_id)) {
                 return $featured_id;
             }
+            $used_images[] = (int) $featured_id;
         }
 
-        // 2. Inline images (optional) — sideload new Supabase URLs, rewrite body.
+        // 2. Inline images (optional): sideload new Supabase URLs, rewrite body.
         foreach ($inline_images as $image) {
             if (!is_array($image) || empty($image['supabase_url'])) {
                 continue;
@@ -456,6 +487,7 @@ class Sorank_Publisher
             if (is_wp_error($attachment_id)) {
                 return $attachment_id;
             }
+            $used_images[] = (int) $attachment_id;
             $wp_url = wp_get_attachment_url($attachment_id);
             if (is_string($wp_url) && $wp_url !== '') {
                 $content_html = str_replace((string) $image['supabase_url'], $wp_url, $content_html);
@@ -465,6 +497,7 @@ class Sorank_Publisher
 
         // 3. Update the post in place, in the article language unless the post
         // already belongs to a translation group, with the category of its language.
+        $this->extend_time_limit();
         $this->polylang->set_post_language($post_id, $language, true);
         $category_id = $this->polylang->category_for_language($category_id, $this->polylang->post_language($post_id));
         $postarr = [
@@ -496,6 +529,7 @@ class Sorank_Publisher
         // the post is Elementor-managed so Sorank can gate exchange placements on hosts
         // whose plugin is too old to render a retroactive edit under Elementor.
         $is_elementor = $this->apply_elementor_compat($post_id, $content_html, $force_elementor_document);
+        $this->remove_unused_image_copies($used_images);
 
         return [
             'post_id' => $post_id,
@@ -796,21 +830,26 @@ class Sorank_Publisher
      * Download a remote image and register it in the Media Library, attached
      * to $post_id when the image belongs to a post.
      *
-     * Every live update sends all the images of the article again: an image
-     * this post already imported from the same address is reused rather than
-     * copied into the Media Library on each update. Reuse never crosses posts,
-     * so the alt text of one article never overwrites another's.
+     * Every write sends all the images of the article again: an image this
+     * post already imported from the same address is reused rather than
+     * copied into the Media Library again (an update, a retry after a failed
+     * attempt). Reuse never crosses posts, so the alt text of one article
+     * never overwrites another's.
      *
      * @return int|\WP_Error Attachment ID on success.
      */
     public function sideload_image(string $url, string $alt = '', string $caption = '', int $post_id = 0)
     {
+        $this->extend_time_limit();
         $existing_id = $post_id > 0 ? $this->find_imported_image($url, $post_id) : null;
         if ($existing_id !== null) {
             if ($alt !== '') {
                 update_post_meta($existing_id, '_wp_attachment_image_alt', wp_slash($alt));
             } else {
                 delete_post_meta($existing_id, '_wp_attachment_image_alt');
+            }
+            if ($caption !== '' && (string) get_post_field('post_excerpt', $existing_id) !== $caption) {
+                wp_update_post(['ID' => $existing_id, 'post_excerpt' => $caption]);
             }
             return $existing_id;
         }
@@ -838,6 +877,9 @@ class Sorank_Publisher
         if ($caption !== '') {
             $post_data['post_excerpt'] = $caption;
         }
+        // Stored with the attachment itself, before its thumbnails are
+        // generated, so a retry recognizes even an attempt that died there.
+        $post_data['meta_input'] = [self::META_SOURCE_URL => $url];
 
         $attachment_id = media_handle_sideload($file_array, max(0, $post_id), null, $this->with_post_author($post_data));
 
@@ -852,7 +894,6 @@ class Sorank_Publisher
             );
         }
 
-        update_post_meta((int) $attachment_id, self::META_SOURCE_URL, $url);
         if ($alt !== '') {
             update_post_meta((int) $attachment_id, '_wp_attachment_image_alt', wp_slash($alt));
         }
@@ -864,6 +905,12 @@ class Sorank_Publisher
      * Returns the attachment $post_id already imported from $url, or null.
      * Images imported before the source address was recorded (plugin < 2.6.3),
      * or removed from the Media Library since, are imported once more.
+     *
+     * WordPress saves an image's metadata before generating its thumbnails:
+     * an attempt that died in between left some sizes missing, which are
+     * generated now, from where it stopped. An attempt that died before that
+     * left no metadata: that copy is not reused, and the cleanup removes it
+     * (Sorank_Media_Cleanup).
      */
     private function find_imported_image(string $url, int $post_id): ?int
     {
@@ -874,17 +921,75 @@ class Sorank_Publisher
             // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- One lookup per image of a Sorank publication.
             'meta_query' => [['key' => self::META_SOURCE_URL, 'value' => $url]],
             'fields' => 'ids',
-            'posts_per_page' => 1,
+            'posts_per_page' => 5,
             'orderby' => 'ID',
             'order' => 'DESC',
             'no_found_rows' => true,
         ]));
-        if (!is_array($ids) || $ids === []) {
-            return null;
+        foreach (is_array($ids) ? $ids : [] as $id) {
+            $id = (int) $id;
+            $metadata = wp_get_attachment_metadata($id);
+            $file = get_attached_file($id);
+            $attachment_url = wp_get_attachment_url($id);
+            if (!is_array($metadata) || empty($metadata['file']) || !is_string($file) || !file_exists($file) ||
+                !is_string($attachment_url) || $attachment_url === '') {
+                continue;
+            }
+            // Keeps the cleanup of other writes away from it for an hour,
+            // from now on (before the sizes below, which can take long).
+            update_post_meta($id, Sorank_Media_Cleanup::USED_AT_META, time());
+            // A cleanup that checked it before this mark may be deleting it:
+            // it marks the image before reading this mark again
+            // (Sorank_Media_Cleanup::delete_unused_copies).
+            wp_cache_delete($id, 'posts');
+            wp_cache_delete($id, 'post_meta');
+            if (get_post_type($id) !== 'attachment' || !file_exists($file) ||
+                (string) get_post_meta($id, Sorank_Media_Cleanup::DELETING_META, true) !== '') {
+                continue;
+            }
+            if (function_exists('wp_get_missing_image_subsizes') && wp_get_missing_image_subsizes($id) !== []) {
+                $this->extend_time_limit();
+                wp_update_image_subsizes($id);
+            }
+            return $id;
         }
-        $id = (int) reset($ids);
-        $attachment_url = $id > 0 ? wp_get_attachment_url($id) : false;
-        return is_string($attachment_url) && $attachment_url !== '' ? $id : null;
+
+        return null;
+    }
+
+    /**
+     * Give the next heavy step (one image, the final save) a fresh PHP time
+     * budget of at least STEP_TIME_LIMIT, never less than the host's own limit
+     * (none when it is 0). A host that forbids it keeps its limit.
+     */
+    protected function extend_time_limit(): void
+    {
+        $current = (int) ini_get('max_execution_time');
+        if ($current === 0 || !function_exists('set_time_limit')) {
+            return;
+        }
+        // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,Squiz.PHP.DiscouragedFunctions.Discouraged -- Image processing can outlast the host limit; a host policy refusing it must not break the response.
+        @set_time_limit(max($current, self::STEP_TIME_LIMIT));
+    }
+
+    /**
+     * Schedule the removal of the unused copies of the images a successful
+     * write uses (in the background, an hour later). A failure here never
+     * fails the write.
+     *
+     * @param int[] $used_images
+     */
+    public function remove_unused_image_copies(array $used_images): void
+    {
+        if ($used_images === []) {
+            return;
+        }
+        try {
+            $this->media_cleanup->schedule_write_cleanup($used_images);
+        } catch (\Throwable $error) {
+            // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- Production diagnostic with the exception type only.
+            error_log(sprintf('Sorank media cleanup exception type=%s', get_class($error)));
+        }
     }
 
     /**

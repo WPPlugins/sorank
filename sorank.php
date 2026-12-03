@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       Sorank
  * Description:       Official Sorank connector for WordPress. One-click pairing with your Sorank account, secure REST API for article publishing and category sync. Replaces Application Passwords.
- * Version:           2.6.3
+ * Version:           2.6.4
  * Requires at least: 5.6
  * Requires PHP:      7.4
  * Author:            Sorank
@@ -18,7 +18,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'SORANK_VERSION', '2.6.3' );
+define( 'SORANK_VERSION', '2.6.4' );
 define( 'SORANK_FILE', __FILE__ );
 define( 'SORANK_DIR', plugin_dir_path( __FILE__ ) );
 define( 'SORANK_URL', plugin_dir_url( __FILE__ ) );
@@ -49,6 +49,8 @@ require_once SORANK_DIR . 'includes/class-sorank-pairing.php';
 require_once SORANK_DIR . 'includes/class-sorank-elementor-data.php';
 require_once SORANK_DIR . 'includes/class-sorank-publication-registry.php';
 require_once SORANK_DIR . 'includes/class-sorank-polylang.php';
+require_once SORANK_DIR . 'includes/class-sorank-media-cleanup.php';
+require_once SORANK_DIR . 'includes/class-sorank-fatal-error-report.php';
 require_once SORANK_DIR . 'includes/class-sorank-publisher.php';
 require_once SORANK_DIR . 'includes/class-sorank-seo-meta.php';
 require_once SORANK_DIR . 'includes/class-sorank-article-editor.php';
@@ -99,7 +101,8 @@ function sorank_bootstrap() {
 	$pairing        = new Sorank_Pairing( $token_store );
 	$elementor_data = new Sorank_Elementor_Data();
 	$seo_meta       = new Sorank_Seo_Meta();
-	$publisher      = new Sorank_Publisher( $elementor_data, null, $seo_meta );
+	$media_cleanup  = new Sorank_Media_Cleanup();
+	$publisher      = new Sorank_Publisher( $elementor_data, null, $seo_meta, null, $media_cleanup );
 	$editor         = new Sorank_Article_Editor( $publisher, $elementor_data, $seo_meta );
 
 	$indexnow = new Sorank_IndexNow();
@@ -111,6 +114,7 @@ function sorank_bootstrap() {
 	$rest->register_hooks();
 	$admin->register_hooks();
 	$seo_meta->register_front_hooks();
+	$media_cleanup->register_hooks();
 	add_action( 'admin_init', array( $publisher, 'maybe_repair_generated_documents' ) );
 }
 add_action( 'plugins_loaded', 'sorank_bootstrap', 20 );
@@ -280,5 +284,7 @@ add_filter( 'body_class', 'sorank_fix_elementor_body_classes', 999 );
  */
 function sorank_deactivate() {
 	delete_option( 'rewrite_rules' );
+	wp_clear_scheduled_hook( Sorank_Media_Cleanup::CRON_HOOK );
+	wp_unschedule_hook( Sorank_Media_Cleanup::CRON_HOOK_WRITE );
 }
 register_deactivation_hook( __FILE__, 'sorank_deactivate' );

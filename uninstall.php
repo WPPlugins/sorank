@@ -26,12 +26,20 @@ $sorank_options = array(
 	'sorank_theme_builder_compat',
 	'sorank_generated_layout_repair',
 	'sorank_generated_layout_repair_offset',
+	'sorank_media_cleanup',
+	'sorank_media_cleanup_cursor',
 	'sorank_indexnow_key',
 );
 
 foreach ( $sorank_options as $sorank_option_key ) {
 	delete_option( $sorank_option_key );
 	delete_site_option( $sorank_option_key );
+}
+
+// Markers of the media cleanup on the images Sorank uploaded (last reuse,
+// pending deletion).
+foreach ( array( '_sorank_image_used_at', '_sorank_image_deleting' ) as $sorank_meta_key ) {
+	delete_post_meta_by_key( $sorank_meta_key );
 }
 
 // Best-effort cleanup of any leftover pairing transients. We do not know the
